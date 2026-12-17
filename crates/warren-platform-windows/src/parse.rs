@@ -208,10 +208,41 @@ pub fn exe_name(program: &str) -> String {
     }
 }
 
+/// Tiling window managers that move windows on their own and can undo what
+/// Warren arranges, by executable name.
+pub const TILING_WINDOW_MANAGERS: [(&str, &str); 3] = [
+    ("glazewm.exe", "GlazeWM"),
+    ("komorebi.exe", "komorebi"),
+    ("workspacer.exe", "workspacer"),
+];
+
+/// A warning for the first tiling window manager among running programs.
+pub fn window_manager_warning<'a>(running: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let running: Vec<&str> = running.into_iter().collect();
+    TILING_WINDOW_MANAGERS
+        .iter()
+        .find(|(exe, _)| running.contains(exe))
+        .map(|(_, name)| {
+            format!("{name} is running. It arranges windows itself and may move them off the project's desktop.")
+        })
+}
+
 /// Last lines of a command's error output, for error messages.
 pub fn tail(text: &str, lines: usize) -> String {
     let all: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     all[all.len().saturating_sub(lines)..].join(" | ")
+}
+
+#[cfg(test)]
+mod wm_tests {
+    use super::*;
+
+    #[test]
+    fn warns_about_a_running_tiling_window_manager() {
+        assert!(window_manager_warning(["explorer.exe", "msedge.exe"]).is_none());
+        let warning = window_manager_warning(["explorer.exe", "glazewm.exe"]).unwrap_or_default();
+        assert!(warning.starts_with("GlazeWM is running"), "{warning}");
+    }
 }
 
 #[cfg(test)]

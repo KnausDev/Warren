@@ -1,7 +1,10 @@
 //! The flyout: projects, their status, and what Warren is doing.
 
 use std::mem;
+use std::path::PathBuf;
 use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -11,6 +14,7 @@ use eframe::egui::{
     self, Align2, Color32, Frame, Id, Key, Margin, Pos2, Rect, RichText, ScrollArea, Sense, Stroke,
     StrokeKind, TextEdit, Ui, UiBuilder, Vec2, ViewportBuilder, ViewportCommand,
 };
+use warren_core::config::{new_id, parse_project};
 use warren_core::exec::{Outcome, Report, StepReport};
 use warren_core::model::{Project, ProjectId};
 use warren_core::plan::Catalog;
@@ -19,11 +23,13 @@ use warren_platform_windows::WindowsPlatform;
 use warren_store::{Mode, Store};
 use windows::Win32::Foundation::HWND;
 
+use crate::editor::{self, Draft, Editor, EditorAction};
 use crate::system::{self, Instance};
 use crate::theme;
 use crate::tray::{Light, Tray};
 
 const SIZE: Vec2 = Vec2::new(420.0, 560.0);
+const EDITOR_SIZE: Vec2 = Vec2::new(780.0, 620.0);
 /// Distance from the taskbar and the edge of the screen.
 const MARGIN: f32 = 12.0;
 const OUT_OF_SIGHT: Pos2 = Pos2::new(-20_000.0, -20_000.0);
@@ -98,9 +104,16 @@ enum Action {
     Run(ProjectId, Mode),
     Dismiss,
     OpenFolder,
-    Reload,
+    Add,
+    Edit(ProjectId),
     Quit,
     Hide,
+}
+
+enum Page {
+    List,
+    Add,
+    Edit(Box<Editor>),
 }
 
 struct App {
@@ -108,6 +121,12 @@ struct App {
     catalog: Result<Catalog, String>,
     state: State,
     job: Option<Job>,
+    page: Page,
+    /// Something running that works against Warren, like a tiling window manager.
+    warning: Option<String>,
+    /// The project whose desktop the user is on, and when that was checked.
+    on_desktop_of: Option<ProjectId>,
+    desktop_checked: Option<Instant>,
     query: String,
     wants_focus: bool,
     tray: Tray,
@@ -118,12 +137,35 @@ struct App {
     had_focus: bool,
     hidden_at: Option<Instant>,
     quitting: bool,
+    /// Set by `WARREN_SNAPSHOTS=<folder>`: render each page once, save it
+    /// as PNG and quit. Only Warren's own pixels are saved.
+    snapshots: Option<Snapshots>,
 }
 
+struct Snapshots {
+    dir: PathBuf,
+    step: usize,
+    frames: u32,
+    pending: Arc<AtomicBool>,
+}
+
+const SNAPSHOT_STEPS: [&str; 5] = [
+    "list",
+    "add",
+    "editor",
+    "editor-advanced",
+    "template-web-dev",
+];
+
 pub fn run() -> anyhow::Result<()> {
-    let Some(instance) = Instance::acquire()? else {
-        // The running copy has been asked to show itself.
-        return Ok(());
+    let snapshots = std::env::var_os("WARREN_SNAPSHOTS").map(PathBuf::from);
+    let instance = match snapshots {
+        Some(_) => None,
+        None => match Instance::acquire()? {
+            Some(instance) => Some(instance),
+            // The running copy has been asked to show itself.
+            None => return Ok(()),
+        },
     };
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
@@ -141,13 +183,17 @@ pub fn run() -> anyhow::Result<()> {
     eframe::run_native(
         "warren",
         options,
-        Box::new(move |cc| Ok(Box::new(App::new(cc, instance)?))),
+        Box::new(move |cc| Ok(Box::new(App::new(cc, instance, snapshots)?))),
     )
     .map_err(|e| anyhow!("{e}"))
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>, instance: Instance) -> anyhow::Result<Self> {
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        instance: Option<Instance>,
+        snapshots: Option<PathBuf>,
+    ) -> anyhow::Result<Self> {
         theme::apply(&cc.egui_ctx);
         theme::make_translucent(cc);
         let (sender, inbox) = mpsc::channel();
@@ -156,15 +202,21 @@ impl App {
             ctx: cc.egui_ctx.clone(),
         };
         let tray = Tray::new(&requests)?;
-        instance.on_second_start({
-            let requests = requests.clone();
-            move || requests.send(Request::Show)
-        });
+        if let Some(instance) = instance {
+            instance.on_second_start({
+                let requests = requests.clone();
+                move || requests.send(Request::Show)
+            });
+        }
         let mut app = Self {
             store: Store::default_locations(),
             catalog: Ok(Catalog::new()),
             state: State::default(),
             job: None,
+            page: Page::List,
+            warning: None,
+            on_desktop_of: None,
+            desktop_checked: None,
             query: String::new(),
             wants_focus: false,
             tray,
@@ -175,6 +227,12 @@ impl App {
             had_focus: false,
             hidden_at: None,
             quitting: false,
+            snapshots: snapshots.map(|dir| Snapshots {
+                dir,
+                step: 0,
+                frames: 0,
+                pending: Arc::new(AtomicBool::new(false)),
+            }),
         };
         app.reload();
         Ok(app)
@@ -196,10 +254,9 @@ impl App {
 
     fn show(&mut self, ctx: &egui::Context) {
         self.reload();
-        if let Some((x, y)) = system::next_to_tray(SIZE.into(), MARGIN) {
-            let position = Pos2::new(x as f32, y as f32) / ctx.pixels_per_point();
-            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(position));
-        }
+        self.warning = WindowsPlatform::new().conflicts();
+        self.check_desktop();
+        self.place(ctx);
         // Visible on every desktop, so it stays in front while switching.
         if let Some(window) = self.window {
             let _ = winvd::pin_window(window);
@@ -209,6 +266,176 @@ impl App {
         self.visible = true;
         self.had_focus = false;
         self.wants_focus = true;
+    }
+
+    /// Finds the project whose desktop the user is on. The user may have
+    /// switched desktops by hand since Warren last switched.
+    fn check_desktop(&mut self) {
+        self.desktop_checked = Some(Instant::now());
+        let current = WindowsPlatform::new().current_desktop();
+        self.on_desktop_of = current.and_then(|desktop| {
+            self.state
+                .projects
+                .iter()
+                .find(|(_, record)| record.desktop.as_deref() == Some(desktop.as_str()))
+                .map(|(id, _)| id.clone())
+        });
+    }
+
+    fn size(&self) -> Vec2 {
+        match self.page {
+            Page::Edit(_) => EDITOR_SIZE,
+            Page::List | Page::Add => SIZE,
+        }
+    }
+
+    /// Size and position for the current page, next to the tray.
+    fn place(&self, ctx: &egui::Context) {
+        let size = self.size();
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+        if let Some((x, y)) = system::next_to_tray(size.into(), MARGIN) {
+            let position = Pos2::new(x as f32, y as f32) / ctx.pixels_per_point();
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(position));
+        }
+    }
+
+    fn go(&mut self, ctx: &egui::Context, page: Page) {
+        let before = self.size();
+        self.page = page;
+        if self.size() != before {
+            self.place(ctx);
+        }
+        self.wants_focus = matches!(self.page, Page::List);
+    }
+
+    fn edit(&mut self, ctx: &egui::Context, id: &ProjectId) {
+        let Some(project) = self.catalog.as_ref().ok().and_then(|c| c.get(id)) else {
+            return;
+        };
+        let open = self.state.status(project) != ProjectStatus::Stopped;
+        let editor = Editor::new(Draft::edit(project), open);
+        self.go(ctx, Page::Edit(Box::new(editor)));
+    }
+
+    /// Validates and saves the draft in the editor; stays in the editor
+    /// with the reason when that fails.
+    fn save(&mut self, ctx: &egui::Context) {
+        let Page::Edit(editor) = &mut self.page else {
+            return;
+        };
+        let raw = match editor.draft.to_raw() {
+            Ok(raw) => raw,
+            Err((action, message)) => return editor.refuse(message, action),
+        };
+        let catalog = self.catalog.as_ref().ok();
+        let id = editor.draft.id.clone().unwrap_or_else(|| {
+            new_id(&raw.name, |id| {
+                catalog.is_some_and(|c| c.keys().any(|k| k.as_str() == id))
+                    || self.store.projects_dir.join(format!("{id}.toml")).exists()
+            })
+        });
+        let text = match raw.to_toml() {
+            Ok(text) => text,
+            Err(err) => return editor.refuse(err.to_string(), None),
+        };
+        let project = match parse_project(id.as_str(), &text) {
+            Ok(project) => project,
+            Err(err) => return editor.refuse(err.to_string(), editor::error_action(&err)),
+        };
+        let original = catalog.and_then(|c| c.get(&id));
+        if editor.open && original.is_some_and(|o| !o.same_layout(&project)) {
+            return editor.refuse(
+                "The project is open. Stop it to add, remove or reorder actions or change where they run.".to_owned(),
+                None,
+            );
+        }
+        if let Err(err) = self.store.save_project(&id, &raw) {
+            return editor.refuse(describe(&err), None);
+        }
+        self.reload();
+        self.go(ctx, Page::List);
+    }
+
+    fn delete(&mut self, ctx: &egui::Context) {
+        let Page::Edit(editor) = &mut self.page else {
+            return;
+        };
+        let Some(id) = editor.draft.id.clone() else {
+            return;
+        };
+        if let Err(err) = self.store.delete_project(&id) {
+            return editor.refuse(describe(&err), None);
+        }
+        self.reload();
+        self.go(ctx, Page::List);
+    }
+
+    /// Steps through the pages for `WARREN_SNAPSHOTS`, off screen.
+    fn snapshot_tick(&mut self, ctx: &egui::Context) {
+        let Some(snap) = &mut self.snapshots else {
+            return;
+        };
+        ctx.request_repaint();
+        if snap.pending.load(Ordering::SeqCst) {
+            return;
+        }
+        if snap.frames == 0 {
+            let Some(name) = SNAPSHOT_STEPS.get(snap.step).copied() else {
+                self.quitting = true;
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+                return;
+            };
+            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+            let first = self
+                .catalog
+                .as_ref()
+                .ok()
+                .and_then(|c| c.values().next())
+                .cloned();
+            let page = match (name, first) {
+                ("add", _) => Page::Add,
+                ("editor", Some(p)) => Page::Edit(Box::new(Editor::new(Draft::edit(&p), false))),
+                ("editor-advanced", Some(p)) => {
+                    let mut draft = Draft::edit(&p);
+                    if let Some(a) = draft.actions.first_mut() {
+                        a.advanced = true;
+                    }
+                    Page::Edit(Box::new(Editor::new(draft, true)))
+                }
+                ("template-web-dev", _) => {
+                    let draft = (editor::TEMPLATES[4].draft)();
+                    Page::Edit(Box::new(Editor::new(draft, false)))
+                }
+                _ => Page::List,
+            };
+            let size = match page {
+                Page::Edit(_) => EDITOR_SIZE,
+                _ => SIZE,
+            };
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+            snap.frames += 1;
+            self.page = page;
+            return;
+        }
+        snap.frames += 1;
+        if snap.frames < 8 {
+            return;
+        }
+        let path = snap.dir.join(format!(
+            "{}-{}.png",
+            snap.step + 1,
+            SNAPSHOT_STEPS[snap.step]
+        ));
+        let pending = snap.pending.clone();
+        pending.store(true, Ordering::SeqCst);
+        snap.step += 1;
+        snap.frames = 0;
+        let repaint = ctx.clone();
+        ctx.request_screenshot(move |image| {
+            let _ = save_png(&path, &image);
+            pending.store(false, Ordering::SeqCst);
+            repaint.request_repaint();
+        });
     }
 
     fn hide(&mut self, ctx: &egui::Context) {
@@ -243,7 +470,8 @@ impl App {
                 let _ = std::fs::create_dir_all(&dir);
                 let _ = Command::new("explorer.exe").arg(dir).spawn();
             }
-            Action::Reload => self.reload(),
+            Action::Add => self.go(ctx, Page::Add),
+            Action::Edit(id) => self.edit(ctx, &id),
             Action::Quit => self.handle(ctx, Request::Quit),
             Action::Hide => self.hide(ctx),
         }
@@ -315,10 +543,10 @@ impl App {
         self.tray.show(light, text);
     }
 
-    fn page(&mut self, ui: &mut Ui) -> Option<Action> {
+    fn list_page(&mut self, ui: &mut Ui) -> Option<Action> {
         let all = ui.max_rect();
+        paint_background(ui);
         let painter = ui.painter().clone();
-        painter.rect_filled(all, 0.0, Color32::from_rgba_unmultiplied(32, 32, 32, 120));
         let (header, rest) = all.split_top_bottom_at_y(all.top() + HEADER);
         let (body, footer) = rest.split_top_bottom_at_y(all.bottom() - FOOTER);
         painter.rect_filled(footer, 0.0, Color32::from_black_alpha(36));
@@ -327,7 +555,28 @@ impl App {
         painter.hline(all.x_range(), footer.top(), line);
 
         let mut action = self.header(ui, header);
-        let body = body.shrink(8.0);
+        let mut body = body.shrink(8.0);
+        if let Some(warning) = &self.warning {
+            let (top, rest) = body.split_top_bottom_at_y(body.top() + 44.0);
+            ui.painter().rect(
+                top,
+                6.0,
+                Color32::from_rgba_unmultiplied(252, 225, 0, 24),
+                Stroke::new(1.0, theme::YELLOW),
+                StrokeKind::Inside,
+            );
+            ui.scope_builder(
+                UiBuilder::new().max_rect(top.shrink2(Vec2::new(10.0, 4.0))),
+                |ui| {
+                    ui.label(
+                        RichText::new(warning)
+                            .font(theme::regular(12.0))
+                            .color(theme::TEXT),
+                    );
+                },
+            );
+            body = rest.with_min_y(rest.top() + 6.0);
+        }
         let job_height = self.job.as_ref().map_or(0.0, job_height);
         let (list, job_area) = body.split_top_bottom_at_y(body.bottom() - job_height);
         if let Some(a) = self.list(ui, list) {
@@ -351,9 +600,15 @@ impl App {
             theme::bold(17.0),
             theme::TEXT,
         );
-        let current = match &self.state.current {
-            Some(id) => format!("You are in {}", self.project_name(id)),
-            None => "No project open".to_owned(),
+        let current = match (&self.state.current, &self.on_desktop_of) {
+            (Some(current), Some(here)) if current != here => format!(
+                "On {}'s desktop, Warren is still in {}",
+                self.project_name(here),
+                self.project_name(current)
+            ),
+            (Some(current), _) => format!("You are in {}", self.project_name(current)),
+            (None, Some(here)) => format!("On {}'s desktop", self.project_name(here)),
+            (None, None) => "No project open".to_owned(),
         };
         painter.text(
             Pos2::new(area.left() + 18.0, middle + 12.0),
@@ -432,7 +687,9 @@ impl App {
             ScrollArea::vertical().id_salt("projects").show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 for project in found {
-                    if let Some(a) = row(ui, project, &self.state, busy) {
+                    let here = self.on_desktop_of.as_ref() == Some(&project.id)
+                        && self.state.current.as_ref() != Some(&project.id);
+                    if let Some(a) = row(ui, project, &self.state, busy, here) {
                         action = Some(a);
                     }
                 }
@@ -459,7 +716,15 @@ fn run_job(
 }
 
 /// One project: its colour and initials, name, status, and Stop when open.
-fn row(ui: &mut Ui, project: &Project, state: &State, busy: bool) -> Option<Action> {
+/// `desktop_here`: the user is on this project's desktop, but Warren still
+/// counts another project as current. The row then offers "Switch here".
+fn row(
+    ui: &mut Ui,
+    project: &Project,
+    state: &State,
+    busy: bool,
+    desktop_here: bool,
+) -> Option<Action> {
     let size = Vec2::new(ui.available_width(), ROW);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let status = state.status(project);
@@ -498,7 +763,11 @@ fn row(ui: &mut Ui, project: &Project, state: &State, busy: bool) -> Option<Acti
         theme::bold(14.0),
         theme::TEXT,
     );
-    let (dot, words) = status_words(project, state, status);
+    let (dot, words) = if desktop_here {
+        (theme::ACCENT, "You are on its desktop".to_owned())
+    } else {
+        status_words(project, state, status)
+    };
     painter.circle_filled(Pos2::new(text_left + 4.0, rect.center().y + 11.0), 4.0, dot);
     painter.text(
         Pos2::new(text_left + 14.0, rect.center().y + 11.0),
@@ -510,6 +779,38 @@ fn row(ui: &mut Ui, project: &Project, state: &State, busy: bool) -> Option<Acti
 
     let mut action = None;
     let open = status != ProjectStatus::Stopped;
+    if desktop_here && !busy {
+        let switch = Rect::from_center_size(
+            Pos2::new(rect.right() - 186.0, rect.center().y),
+            Vec2::new(96.0, 30.0),
+        );
+        let button = egui::Button::new(
+            RichText::new("Switch here")
+                .font(theme::regular(13.0))
+                .color(Color32::from_gray(20)),
+        )
+        .fill(theme::ACCENT);
+        if ui
+            .put(switch, button)
+            .on_hover_text("Finish the switch: leave the previous project as it is set up to")
+            .clicked()
+        {
+            action = Some(Action::Run(project.id.clone(), Mode::Switch));
+        }
+    }
+    if !busy {
+        let edit = Rect::from_center_size(
+            Pos2::new(rect.right() - 104.0, rect.center().y),
+            Vec2::new(56.0, 30.0),
+        );
+        let edit_response = ui.put(
+            edit,
+            egui::Button::new(RichText::new("Edit").font(theme::regular(13.0))),
+        );
+        if edit_response.clicked() {
+            action = Some(Action::Edit(project.id.clone()));
+        }
+    }
     if open && !busy {
         let stop = Rect::from_center_size(
             Pos2::new(rect.right() - 40.0, rect.center().y),
@@ -645,8 +946,8 @@ fn footer_bar(ui: &mut Ui, area: Rect) -> Option<Action> {
             if ui.add(button("Projects folder")).clicked() {
                 action = Some(Action::OpenFolder);
             }
-            if ui.add(button("Reload")).clicked() {
-                action = Some(Action::Reload);
+            if ui.add(button("Add project")).clicked() {
+                action = Some(Action::Add);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.add(button("Quit")).clicked() {
@@ -656,6 +957,26 @@ fn footer_bar(ui: &mut Ui, area: Rect) -> Option<Action> {
         });
     });
     action
+}
+
+fn save_png(path: &std::path::Path, image: &egui::ColorImage) -> anyhow::Result<()> {
+    let file = std::io::BufWriter::new(std::fs::File::create(path)?);
+    let [width, height] = image.resolution();
+    let mut encoder = png::Encoder::new(file, width as u32, height as u32);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header()?;
+    let bytes: Vec<u8> = image.pixels().iter().flat_map(|p| p.to_array()).collect();
+    writer.write_image_data(&bytes)?;
+    Ok(())
+}
+
+fn paint_background(ui: &Ui) {
+    ui.painter().rect_filled(
+        ui.max_rect(),
+        0.0,
+        Color32::from_rgba_unmultiplied(32, 32, 32, 120),
+    );
 }
 
 /// An error with its causes, on one line.
@@ -678,6 +999,15 @@ impl eframe::App for App {
         }
         self.poll_job();
         self.update_tray();
+        self.snapshot_tick(ctx);
+        if self.visible
+            && self
+                .desktop_checked
+                .is_none_or(|at| at.elapsed() > Duration::from_secs(1))
+        {
+            self.check_desktop();
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
@@ -703,9 +1033,32 @@ impl eframe::App for App {
                 _ => {}
             }
         }
-        if let Some(action) = self.page(ui) {
-            self.act(&ctx, action);
-            ctx.request_repaint();
+        let escape = ctx.input(|i| i.key_pressed(Key::Escape));
+        match &mut self.page {
+            Page::List => {
+                if let Some(action) = self.list_page(ui) {
+                    self.act(&ctx, action);
+                    ctx.request_repaint();
+                }
+            }
+            Page::Add => {
+                paint_background(ui);
+                let area = ui.max_rect().shrink2(Vec2::new(18.0, 16.0));
+                if let Some(draft) = editor::templates(ui, area) {
+                    self.go(&ctx, Page::Edit(Box::new(Editor::new(draft, false))));
+                } else if escape {
+                    self.go(&ctx, Page::List);
+                }
+            }
+            Page::Edit(editor) => {
+                paint_background(ui);
+                match editor.show(ui, escape) {
+                    Some(EditorAction::Save) => self.save(&ctx),
+                    Some(EditorAction::Cancel) => self.go(&ctx, Page::List),
+                    Some(EditorAction::Delete) => self.delete(&ctx),
+                    None => {}
+                }
+            }
         }
     }
 

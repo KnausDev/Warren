@@ -36,6 +36,19 @@ impl WindowsPlatform {
     pub fn new() -> Self {
         Self
     }
+
+    /// The id of the desktop the user is on, in the same form as
+    /// [`Platform::ensure_desktop`] returns.
+    pub fn current_desktop(&self) -> Option<String> {
+        let desktop = winvd::get_current_desktop().ok()?;
+        desktop.get_id().ok().map(desktop_id_text)
+    }
+
+    /// Something running that is likely to work against Warren, in words.
+    pub fn conflicts(&self) -> Option<String> {
+        let running = win32::running_programs();
+        parse::window_manager_warning(running.iter().map(String::as_str))
+    }
 }
 
 impl Platform for WindowsPlatform {
