@@ -79,6 +79,7 @@ project opens.
 |---|---|
 | `warren-core` | project model, config, state, switch planner. No OS calls. |
 | `warren-cli` | the `warren` command |
+| `warren-spike` | throwaway check that virtual desktops work on your Windows build (`cargo run -p warren-spike`) |
 
 ## License
 
