@@ -662,6 +662,7 @@ dependencies = [
  "serde",
  "serde_json",
  "warren-core",
+ "warren-platform-windows",
 ]
 
 [[package]]
@@ -673,6 +674,16 @@ dependencies = [
  "serde_json",
  "thiserror",
  "toml",
+]
+
+[[package]]
+name = "warren-platform-windows"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+ "warren-core",
+ "windows",
+ "winvd",
 ]
 
 [[package]]

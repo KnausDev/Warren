@@ -88,6 +88,7 @@ fn window(pid: u32) -> Resource {
     Resource::Window {
         process: ProcessIdentity { pid, started: 1 },
         window: 7,
+        adopted: false,
     }
 }
 

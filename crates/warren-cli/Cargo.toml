@@ -20,3 +20,6 @@ serde_json.workspace = true
 
 [lints]
 workspace = true
+
+[target.'cfg(windows)'.dependencies]
+warren-platform-windows = { path = "../warren-platform-windows" }
