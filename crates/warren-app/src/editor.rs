@@ -757,11 +757,15 @@ fn action_detail(ui: &mut Ui, action: &mut DraftAction, open: bool) {
     }
 
     ui.add_space(10.0);
-    let arrow = if action.advanced { "▾" } else { "▸" };
+    let text = if action.advanced {
+        "Hide advanced options"
+    } else {
+        "Advanced options"
+    };
     if ui
         .add(
             egui::Label::new(
-                RichText::new(format!("{arrow} Advanced options"))
+                RichText::new(text)
                     .font(theme::regular(13.0))
                     .color(theme::ACCENT),
             )
