@@ -2799,6 +2799,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "eframe",
+ "png",
  "raw-window-handle",
  "tray-icon",
  "warren-core",
@@ -2859,6 +2860,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "toml 0.9.12+spec-1.1.0",
  "warren-core",
 ]
 

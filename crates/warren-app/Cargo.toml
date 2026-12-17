@@ -24,6 +24,7 @@ warren-store = { path = "../warren-store" }
 warren-platform-windows = { path = "../warren-platform-windows" }
 anyhow.workspace = true
 eframe = { version = "0.38", default-features = false, features = ["glow"] }
+png = "0.18"
 raw-window-handle = "0.6"
 tray-icon = "0.28"
 window-vibrancy = "0.8"

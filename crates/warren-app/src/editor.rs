@@ -1,0 +1,893 @@
+//! The project editor and the "Add project" templates.
+//!
+//! The editor works on a [`Draft`]: plain text fields the user can type
+//! into freely. Saving turns the draft into a config file and runs the same
+//! validation as loading one, so there is exactly one set of rules.
+
+use eframe::egui::{
+    self, Align, Align2, Color32, ComboBox, Layout, Rect, RichText, ScrollArea, Sense, Stroke,
+    StrokeKind, TextEdit, Ui, UiBuilder, Vec2,
+};
+use warren_core::config::{ConfigError, RawAction, RawKind, RawProject};
+use warren_core::model::{Project, ProjectId, Shutdown, WhenLeaving};
+
+use crate::theme;
+
+/// Colours offered for a project, the same set Warren picks defaults from.
+pub const COLORS: [&str; 8] = [
+    "#c2410c", "#b45309", "#15803d", "#0f766e", "#0369a1", "#4f46e5", "#7e22ce", "#be185d",
+];
+
+/// One action as the user edits it.
+#[derive(Debug, Clone)]
+pub struct DraftAction {
+    pub kind: RawKind,
+    /// The one field every kind has: program, address, app id, path, ...
+    pub main: String,
+    pub args: String,
+    pub when_leaving: WhenLeaving,
+    pub shutdown: Shutdown,
+    pub on: String,
+    pub ports: String,
+    pub start_command: String,
+    pub stop_command: String,
+    pub advanced: bool,
+}
+
+impl DraftAction {
+    pub fn new(kind: RawKind) -> Self {
+        Self {
+            kind,
+            main: String::new(),
+            args: String::new(),
+            when_leaving: WhenLeaving::Keep,
+            shutdown: Shutdown::Graceful,
+            on: String::new(),
+            ports: String::new(),
+            start_command: String::new(),
+            stop_command: String::new(),
+            advanced: false,
+        }
+    }
+
+    fn with(kind: RawKind, main: &str, when_leaving: WhenLeaving) -> Self {
+        Self {
+            main: main.to_owned(),
+            when_leaving,
+            ..Self::new(kind)
+        }
+    }
+
+    fn from_raw(raw: &RawAction) -> Self {
+        let main = match raw.kind {
+            RawKind::App => raw.program.clone(),
+            RawKind::Website => raw.url.clone(),
+            RawKind::SteamGame => raw.app_id.map(|id| id.to_string()),
+            RawKind::Open => raw.path.clone(),
+            RawKind::Tunnel => raw.tunnel.clone(),
+            RawKind::Compose => raw.dir.clone(),
+            RawKind::Command => raw.run.clone(),
+        };
+        let draft = Self {
+            kind: raw.kind,
+            main: main.unwrap_or_default(),
+            args: join_args(&raw.args),
+            when_leaving: raw.when_leaving.unwrap_or(WhenLeaving::Keep),
+            shutdown: raw.shutdown.unwrap_or(Shutdown::Graceful),
+            on: raw.on.clone().unwrap_or_default(),
+            ports: raw
+                .ports
+                .iter()
+                .map(u16::to_string)
+                .collect::<Vec<_>>()
+                .join(", "),
+            start_command: raw.start_command.clone().unwrap_or_default(),
+            stop_command: raw.stop_command.clone().unwrap_or_default(),
+            advanced: false,
+        };
+        Self {
+            advanced: draft.has_advanced(),
+            ..draft
+        }
+    }
+
+    /// Whether anything under "Advanced" is set, so it opens by itself.
+    fn has_advanced(&self) -> bool {
+        !(self.args.trim().is_empty()
+            && self.on.trim().is_empty()
+            && self.ports.trim().is_empty()
+            && self.start_command.trim().is_empty()
+            && self.stop_command.trim().is_empty())
+    }
+
+    fn to_raw(&self) -> Result<RawAction, String> {
+        let main = some(&self.main);
+        let mut raw = RawAction::empty(self.kind);
+        match self.kind {
+            RawKind::App => raw.program = main,
+            RawKind::Website => raw.url = main,
+            RawKind::SteamGame => {
+                raw.app_id = match main {
+                    None => None,
+                    Some(text) => Some(
+                        text.parse()
+                            .map_err(|_| format!("`{text}` is not a Steam app id (a number)"))?,
+                    ),
+                }
+            }
+            RawKind::Open => raw.path = main,
+            RawKind::Tunnel => raw.tunnel = main,
+            RawKind::Compose => raw.dir = main,
+            RawKind::Command => raw.run = main,
+        }
+        if self.kind == RawKind::App {
+            raw.args = split_args(&self.args);
+        }
+        raw.on = some(&self.on);
+        raw.when_leaving = (self.when_leaving != WhenLeaving::Keep).then_some(self.when_leaving);
+        raw.shutdown = (self.shutdown != Shutdown::Graceful && shows_shutdown(self.kind))
+            .then_some(self.shutdown);
+        raw.ports = self
+            .ports
+            .split([',', ' '])
+            .filter(|p| !p.trim().is_empty())
+            .map(|p| {
+                p.trim()
+                    .parse()
+                    .map_err(|_| format!("`{}` is not a port number", p.trim()))
+            })
+            .collect::<Result<_, _>>()?;
+        raw.start_command = some(&self.start_command);
+        raw.stop_command = some(&self.stop_command);
+        Ok(raw)
+    }
+
+    /// One line for the action list.
+    fn summary(&self) -> String {
+        let main = self.main.trim();
+        if main.is_empty() {
+            "(not filled in yet)".to_owned()
+        } else {
+            main.to_owned()
+        }
+    }
+}
+
+fn some(text: &str) -> Option<String> {
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+/// Arguments as typed: separated by spaces, `"quoted parts"` kept together.
+fn split_args(text: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    for c in text.chars() {
+        match c {
+            '"' => quoted = !quoted,
+            c if c.is_whitespace() && !quoted => {
+                if !current.is_empty() {
+                    args.push(std::mem::take(&mut current));
+                }
+            }
+            c => current.push(c),
+        }
+    }
+    if !current.is_empty() {
+        args.push(current);
+    }
+    args
+}
+
+fn join_args(args: &[String]) -> String {
+    args.iter()
+        .map(|a| {
+            if a.contains(' ') {
+                format!("\"{a}\"")
+            } else {
+                a.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Words for the action kinds, for people who are not developers.
+pub fn kind_label(kind: RawKind) -> &'static str {
+    match kind {
+        RawKind::App => "Open an app",
+        RawKind::Website => "Open a website",
+        RawKind::SteamGame => "Start a Steam game",
+        RawKind::Open => "Open a file or folder",
+        RawKind::Tunnel => "SSH tunnel (Burrow SSH)",
+        RawKind::Compose => "Start Docker containers",
+        RawKind::Command => "Run a command",
+    }
+}
+
+fn main_label(kind: RawKind) -> (&'static str, &'static str) {
+    match kind {
+        RawKind::App => ("Program", "notepad, or C:\\Program Files\\App\\app.exe"),
+        RawKind::Website => ("Web address", "https://example.com"),
+        RawKind::SteamGame => ("Steam app id", "the number in the game's store address"),
+        RawKind::Open => ("File or folder", "~\\Documents\\Invoices"),
+        RawKind::Tunnel => ("Tunnel name", "as named in Burrow SSH"),
+        RawKind::Compose => ("Folder with the compose file", "~/src/my-app"),
+        RawKind::Command => ("Command", "make up"),
+    }
+}
+
+fn leaving_label(choice: WhenLeaving) -> &'static str {
+    match choice {
+        WhenLeaving::Keep => "Leave it open",
+        WhenLeaving::Close => "Close it",
+        WhenLeaving::Stop => "Stop it",
+        WhenLeaving::Remove => "Stop and remove the containers",
+    }
+}
+
+fn allowed_leaving(kind: RawKind) -> &'static [WhenLeaving] {
+    use WhenLeaving::{Close, Keep, Remove, Stop};
+    match kind {
+        RawKind::App | RawKind::Website | RawKind::SteamGame | RawKind::Open => &[Keep, Close],
+        RawKind::Tunnel | RawKind::Command => &[Keep, Stop],
+        RawKind::Compose => &[Keep, Stop, Remove],
+    }
+}
+
+fn shows_shutdown(kind: RawKind) -> bool {
+    matches!(kind, RawKind::App | RawKind::Website | RawKind::Open)
+}
+
+fn runs_elsewhere(kind: RawKind) -> bool {
+    matches!(kind, RawKind::Compose | RawKind::Command)
+}
+
+/// A whole project as the user edits it.
+#[derive(Debug, Clone)]
+pub struct Draft {
+    /// `None` for a new project.
+    pub id: Option<ProjectId>,
+    pub name: String,
+    pub initials: String,
+    pub color: String,
+    pub own_desktop: bool,
+    pub actions: Vec<DraftAction>,
+}
+
+impl Draft {
+    pub fn edit(project: &Project) -> Self {
+        let raw = RawProject::from_project(project);
+        Self {
+            id: Some(project.id.clone()),
+            name: raw.name,
+            initials: raw.initials.unwrap_or_default(),
+            color: raw.color.unwrap_or_else(|| COLORS[0].to_owned()),
+            own_desktop: raw.own_desktop.unwrap_or(true),
+            actions: raw.actions.iter().map(DraftAction::from_raw).collect(),
+        }
+    }
+
+    fn new(name: &str, color: &str, actions: Vec<DraftAction>) -> Self {
+        Self {
+            id: None,
+            name: name.to_owned(),
+            initials: String::new(),
+            color: color.to_owned(),
+            own_desktop: true,
+            actions,
+        }
+    }
+
+    pub fn to_raw(&self) -> Result<RawProject, (Option<usize>, String)> {
+        let actions = self
+            .actions
+            .iter()
+            .enumerate()
+            .map(|(i, a)| a.to_raw().map_err(|e| (Some(i), e)))
+            .collect::<Result<_, _>>()?;
+        Ok(RawProject {
+            name: self.name.trim().to_owned(),
+            initials: some(&self.initials),
+            color: Some(self.color.clone()),
+            own_desktop: (!self.own_desktop).then_some(false),
+            actions,
+        })
+    }
+}
+
+/// The action a validation error is about, to select it.
+pub fn error_action(err: &ConfigError) -> Option<usize> {
+    match err {
+        ConfigError::Action { index, .. } => Some(index.0),
+        _ => None,
+    }
+}
+
+/// Ready-made starting points for "Add project".
+pub struct Template {
+    pub title: &'static str,
+    pub blurb: &'static str,
+    pub draft: fn() -> Draft,
+}
+
+pub const TEMPLATES: [Template; 5] = [
+    Template {
+        title: "Empty",
+        blurb: "Start from nothing and add what you need.",
+        draft: || Draft::new("New project", COLORS[4], Vec::new()),
+    },
+    Template {
+        title: "Office",
+        blurb: "A website and a folder, for accounting or admin work.",
+        draft: || {
+            Draft::new(
+                "Office",
+                COLORS[3],
+                vec![
+                    DraftAction::with(RawKind::Website, "https://", WhenLeaving::Close),
+                    DraftAction::with(RawKind::Open, "~\\Documents", WhenLeaving::Close),
+                ],
+            )
+        },
+    },
+    Template {
+        title: "Gaming",
+        blurb: "Steam, a game and music in the browser.",
+        draft: || {
+            Draft::new(
+                "Gaming",
+                COLORS[2],
+                vec![
+                    DraftAction::with(RawKind::App, "steam", WhenLeaving::Keep),
+                    DraftAction::with(RawKind::SteamGame, "", WhenLeaving::Keep),
+                    DraftAction::with(
+                        RawKind::Website,
+                        "https://music.youtube.com",
+                        WhenLeaving::Close,
+                    ),
+                ],
+            )
+        },
+    },
+    Template {
+        title: "Communication",
+        blurb: "Chat and mail apps together on one desktop.",
+        draft: || {
+            Draft::new(
+                "Communication",
+                COLORS[6],
+                vec![
+                    DraftAction::with(RawKind::App, "", WhenLeaving::Keep),
+                    DraftAction::with(RawKind::Website, "https://", WhenLeaving::Keep),
+                ],
+            )
+        },
+    },
+    Template {
+        title: "Web development",
+        blurb: "Containers, an editor and the app in the browser.",
+        draft: || {
+            let mut compose =
+                DraftAction::with(RawKind::Compose, "~/src/my-app", WhenLeaving::Stop);
+            compose.ports = "8000".to_owned();
+            compose.advanced = true;
+            let mut editor = DraftAction::with(RawKind::App, "code", WhenLeaving::Close);
+            editor.args = "~/src/my-app".to_owned();
+            editor.advanced = true;
+            Draft::new(
+                "My App",
+                COLORS[0],
+                vec![
+                    compose,
+                    editor,
+                    DraftAction::with(
+                        RawKind::Website,
+                        "http://localhost:8000",
+                        WhenLeaving::Close,
+                    ),
+                ],
+            )
+        },
+    },
+];
+
+/// What the editor wants done.
+pub enum EditorAction {
+    Save,
+    Cancel,
+    Delete,
+}
+
+/// The editor page.
+pub struct Editor {
+    pub draft: Draft,
+    selected: Option<usize>,
+    pub error: Option<String>,
+    /// The project is open; only edits that keep its actions in place work.
+    pub open: bool,
+    confirm_delete: bool,
+}
+
+impl Editor {
+    pub fn new(draft: Draft, open: bool) -> Self {
+        let selected = (!draft.actions.is_empty()).then_some(0);
+        Self {
+            draft,
+            selected,
+            error: None,
+            open,
+            confirm_delete: false,
+        }
+    }
+
+    pub fn refuse(&mut self, message: String, action: Option<usize>) {
+        if action.is_some() {
+            self.selected = action;
+        }
+        self.error = Some(message);
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, escape: bool) -> Option<EditorAction> {
+        let all = ui.max_rect();
+        let header_h = 112.0;
+        let footer_h = 56.0;
+        let (header, rest) = all.split_top_bottom_at_y(all.top() + header_h);
+        let (body, footer) = rest.split_top_bottom_at_y(all.bottom() - footer_h);
+        let painter = ui.painter().clone();
+        painter.rect_filled(footer, 0.0, Color32::from_black_alpha(36));
+        let line = Stroke::new(1.0, theme::white(26));
+        painter.hline(all.x_range(), header.bottom(), line);
+        painter.hline(all.x_range(), footer.top(), line);
+
+        self.header(ui, header.shrink2(Vec2::new(18.0, 12.0)));
+        let body = body.shrink(10.0);
+        let (left, right) = body.split_left_right_at_x(body.left() + 280.0);
+        self.action_list(ui, left);
+        let right = right.with_min_x(right.left() + 10.0);
+        theme_card(ui, right);
+        if let Some(index) = self.selected.filter(|i| *i < self.draft.actions.len()) {
+            let open = self.open;
+            ui.scope_builder(
+                UiBuilder::new().max_rect(right.shrink2(Vec2::new(16.0, 14.0))),
+                |ui| {
+                    ScrollArea::vertical()
+                        .id_salt("action detail")
+                        .show(ui, |ui| {
+                            action_detail(ui, &mut self.draft.actions[index], open);
+                        });
+                },
+            );
+        } else {
+            painter.text(
+                right.center(),
+                Align2::CENTER_CENTER,
+                "Add something this project should open.",
+                theme::regular(13.0),
+                theme::QUIET,
+            );
+        }
+        self.footer(ui, footer.shrink2(Vec2::new(14.0, 0.0)))
+            .or(escape.then_some(EditorAction::Cancel))
+    }
+
+    fn header(&mut self, ui: &mut Ui, area: Rect) {
+        ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
+            let title = if self.draft.id.is_some() {
+                "Edit project"
+            } else {
+                "New project"
+            };
+            ui.label(RichText::new(title).font(theme::bold(17.0)));
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                field(ui, &mut self.draft.name, 260.0, "Name");
+                field(ui, &mut self.draft.initials, 56.0, "AB");
+                ui.add_space(8.0);
+                for color in COLORS {
+                    let (rect, response) =
+                        ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
+                    ui.painter()
+                        .rect_filled(rect, 5.0, theme::project_color(color));
+                    if self.draft.color == color {
+                        ui.painter().rect_stroke(
+                            rect.expand(2.0),
+                            6.0,
+                            Stroke::new(2.0, theme::TEXT),
+                            StrokeKind::Outside,
+                        );
+                    }
+                    if response.clicked() {
+                        self.draft.color = color.to_owned();
+                    }
+                }
+            });
+            ui.add_space(2.0);
+            ui.checkbox(
+                &mut self.draft.own_desktop,
+                RichText::new("Open on its own desktop").font(theme::regular(13.0)),
+            );
+        });
+    }
+
+    fn action_list(&mut self, ui: &mut Ui, area: Rect) {
+        let open = self.open;
+        ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
+            ui.label(
+                RichText::new("When you switch to it, Warren will:")
+                    .font(theme::regular(13.0))
+                    .color(theme::QUIET),
+            );
+            ui.add_space(4.0);
+            let list_height = area.height() - 84.0;
+            ScrollArea::vertical()
+                .id_salt("actions")
+                .max_height(list_height)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    for (i, action) in self.draft.actions.iter().enumerate() {
+                        let size = Vec2::new(ui.available_width(), 46.0);
+                        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                        let selected = self.selected == Some(i);
+                        let fill = if selected {
+                            theme::white(30)
+                        } else if response.hovered() {
+                            theme::white(18)
+                        } else {
+                            theme::white(8)
+                        };
+                        ui.painter().rect_filled(rect, 5.0, fill);
+                        let p = ui.painter();
+                        p.text(
+                            rect.left_top() + Vec2::new(10.0, 14.0),
+                            Align2::LEFT_CENTER,
+                            format!("{}. {}", i + 1, kind_label(action.kind)),
+                            theme::bold(13.0),
+                            theme::TEXT,
+                        );
+                        p.text(
+                            rect.left_top() + Vec2::new(10.0, 32.0),
+                            Align2::LEFT_CENTER,
+                            clip(&action.summary(), 34),
+                            theme::regular(12.0),
+                            theme::QUIET,
+                        );
+                        if response.clicked() {
+                            self.selected = Some(i);
+                        }
+                    }
+                });
+            ui.add_space(6.0);
+            ui.add_enabled_ui(!open, |ui| {
+                ui.horizontal(|ui| {
+                    let mut added = None;
+                    ComboBox::from_id_salt("add action")
+                        .selected_text(RichText::new("+ Add").font(theme::regular(13.0)))
+                        .width(90.0)
+                        .show_ui(ui, |ui| {
+                            for kind in RawKind::ALL {
+                                if ui.selectable_label(false, kind_label(kind)).clicked() {
+                                    added = Some(kind);
+                                }
+                            }
+                        });
+                    if let Some(kind) = added {
+                        self.draft.actions.push(DraftAction::new(kind));
+                        self.selected = Some(self.draft.actions.len() - 1);
+                    }
+                    if let Some(i) = self.selected.filter(|i| *i < self.draft.actions.len()) {
+                        if ui
+                            .add_enabled(i > 0, egui::Button::new("↑"))
+                            .on_hover_text("Run earlier")
+                            .clicked()
+                        {
+                            self.draft.actions.swap(i, i - 1);
+                            self.selected = Some(i - 1);
+                        }
+                        let last = self.draft.actions.len() - 1;
+                        if ui
+                            .add_enabled(i < last, egui::Button::new("↓"))
+                            .on_hover_text("Run later")
+                            .clicked()
+                        {
+                            self.draft.actions.swap(i, i + 1);
+                            self.selected = Some(i + 1);
+                        }
+                        if ui.button("Remove").clicked() {
+                            self.draft.actions.remove(i);
+                            self.selected = if self.draft.actions.is_empty() {
+                                None
+                            } else {
+                                Some(i.min(self.draft.actions.len() - 1))
+                            };
+                        }
+                    }
+                });
+            });
+            if open {
+                ui.label(
+                    RichText::new(
+                        "The project is open. Stop it to add, remove or reorder actions.",
+                    )
+                    .font(theme::regular(12.0))
+                    .color(theme::QUIET),
+                );
+            }
+        });
+    }
+
+    fn footer(&mut self, ui: &mut Ui, area: Rect) -> Option<EditorAction> {
+        let mut action = None;
+        ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
+            ui.horizontal_centered(|ui| {
+                if self.draft.id.is_some() {
+                    let text = if self.confirm_delete {
+                        "Really delete?"
+                    } else {
+                        "Delete project"
+                    };
+                    let response = ui.add_enabled(!self.open, button(text));
+                    let response = if self.open {
+                        response.on_disabled_hover_text("Stop the project first")
+                    } else {
+                        response
+                    };
+                    if response.clicked() {
+                        if self.confirm_delete {
+                            action = Some(EditorAction::Delete);
+                        } else {
+                            self.confirm_delete = true;
+                        }
+                    }
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let save = egui::Button::new(
+                        RichText::new("Save")
+                            .font(theme::regular(13.0))
+                            .color(Color32::from_gray(20)),
+                    )
+                    .fill(Color32::from_gray(230))
+                    .min_size(Vec2::new(80.0, 34.0));
+                    if ui.add(save).clicked() {
+                        action = Some(EditorAction::Save);
+                    }
+                    if ui.add(button("Cancel")).clicked() {
+                        action = Some(EditorAction::Cancel);
+                    }
+                    if let Some(error) = &self.error {
+                        let width = ui.available_width() - 8.0;
+                        ui.add_sized(
+                            [width, 40.0],
+                            egui::Label::new(
+                                RichText::new(error)
+                                    .font(theme::regular(12.5))
+                                    .color(theme::RED),
+                            )
+                            .wrap(),
+                        );
+                    }
+                });
+            });
+        });
+        action
+    }
+}
+
+fn button(text: &str) -> egui::Button<'_> {
+    egui::Button::new(RichText::new(text).font(theme::regular(13.0))).min_size(Vec2::new(0.0, 34.0))
+}
+
+fn clip(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        text.to_owned()
+    } else {
+        format!("{}…", text.chars().take(max - 1).collect::<String>())
+    }
+}
+
+fn theme_card(ui: &Ui, rect: Rect) {
+    ui.painter().rect(
+        rect,
+        6.0,
+        theme::white(12),
+        Stroke::new(1.0, theme::white(22)),
+        StrokeKind::Inside,
+    );
+}
+
+fn field(ui: &mut Ui, value: &mut String, width: f32, hint: &str) -> egui::Response {
+    ui.add_sized(
+        [width, 32.0],
+        TextEdit::singleline(value)
+            .font(theme::regular(14.0))
+            .hint_text(RichText::new(hint).color(theme::HINT))
+            .frame(theme::field_frame()),
+    )
+}
+
+fn caption(ui: &mut Ui, text: &str) {
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new(text)
+            .font(theme::regular(12.5))
+            .color(theme::QUIET),
+    );
+}
+
+/// The form for one action: the essentials first, the rest under Advanced.
+fn action_detail(ui: &mut Ui, action: &mut DraftAction, open: bool) {
+    let width = ui.available_width();
+    ui.label(RichText::new(kind_label(action.kind)).font(theme::bold(15.0)));
+    let (label, hint) = main_label(action.kind);
+    caption(ui, label);
+    field(ui, &mut action.main, width, hint);
+    if action.kind == RawKind::Tunnel {
+        caption(
+            ui,
+            "Tunnels are not supported yet; this action will be skipped with a note.",
+        );
+    }
+
+    caption(ui, "When you switch to another project");
+    let allowed = allowed_leaving(action.kind);
+    if !allowed.contains(&action.when_leaving) {
+        action.when_leaving = WhenLeaving::Keep;
+    }
+    for choice in allowed {
+        ui.radio_value(
+            &mut action.when_leaving,
+            *choice,
+            RichText::new(leaving_label(*choice)).font(theme::regular(13.0)),
+        );
+    }
+    if shows_shutdown(action.kind) && action.when_leaving == WhenLeaving::Close {
+        ui.add_space(2.0);
+        let mut force = action.shutdown == Shutdown::Force;
+        ui.checkbox(
+            &mut force,
+            RichText::new("Close it even if it doesn't respond").font(theme::regular(13.0)),
+        )
+        .on_hover_text("After 5 seconds Warren ends the app, but only if Warren started it.");
+        action.shutdown = if force {
+            Shutdown::Force
+        } else {
+            Shutdown::Graceful
+        };
+    }
+
+    ui.add_space(10.0);
+    let text = if action.advanced {
+        "Hide advanced options"
+    } else {
+        "Advanced options"
+    };
+    if ui
+        .add(
+            egui::Label::new(
+                RichText::new(text)
+                    .font(theme::regular(13.0))
+                    .color(theme::ACCENT),
+            )
+            .sense(Sense::click()),
+        )
+        .clicked()
+    {
+        action.advanced = !action.advanced;
+    }
+    if !action.advanced {
+        return;
+    }
+    if action.kind == RawKind::App {
+        caption(ui, "Arguments");
+        field(
+            ui,
+            &mut action.args,
+            width,
+            "--new-window \"a folder with spaces\"",
+        );
+    }
+    if runs_elsewhere(action.kind) {
+        caption(
+            ui,
+            "Run on another computer (its name in ~/.ssh/config, empty for this PC)",
+        );
+        ui.add_enabled_ui(!open, |ui| {
+            field(ui, &mut action.on, width, "devbox");
+        });
+    }
+    caption(
+        ui,
+        "Ports it needs free (Warren frees them from other projects first)",
+    );
+    field(ui, &mut action.ports, width, "5432, 8000");
+    if action.kind == RawKind::Compose {
+        caption(ui, "Start command instead of `docker compose up -d`");
+        field(
+            ui,
+            &mut action.start_command,
+            width,
+            "./vendor/bin/sail up -d",
+        );
+    }
+    if runs_elsewhere(action.kind) {
+        caption(ui, "Stop command");
+        let hint = if action.kind == RawKind::Compose {
+            "docker compose stop"
+        } else {
+            "make down"
+        };
+        field(ui, &mut action.stop_command, width, hint);
+    }
+}
+
+/// What the template picker wants.
+pub enum Picked {
+    Template(Draft),
+    Cancel,
+}
+
+/// The template picker for "Add project".
+pub fn templates(ui: &mut Ui, area: Rect) -> Option<Picked> {
+    let mut chosen = None;
+    ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
+        ui.label(RichText::new("Add project").font(theme::bold(17.0)));
+        ui.label(
+            RichText::new("Pick a starting point. You can change everything afterwards.")
+                .font(theme::regular(13.0))
+                .color(theme::QUIET),
+        );
+        ui.add_space(8.0);
+        for template in &TEMPLATES {
+            let size = Vec2::new(ui.available_width(), 56.0);
+            let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+            let fill = if response.hovered() {
+                theme::white(24)
+            } else {
+                theme::white(10)
+            };
+            ui.painter().rect(
+                rect,
+                6.0,
+                fill,
+                Stroke::new(1.0, theme::white(20)),
+                StrokeKind::Inside,
+            );
+            let p = ui.painter();
+            p.text(
+                rect.left_top() + Vec2::new(14.0, 18.0),
+                Align2::LEFT_CENTER,
+                template.title,
+                theme::bold(14.0),
+                theme::TEXT,
+            );
+            p.text(
+                rect.left_top() + Vec2::new(14.0, 38.0),
+                Align2::LEFT_CENTER,
+                template.blurb,
+                theme::regular(12.5),
+                theme::QUIET,
+            );
+            if response.clicked() {
+                chosen = Some(Picked::Template((template.draft)()));
+            }
+            ui.add_space(4.0);
+        }
+        ui.add_space(8.0);
+        if ui.add(button("Cancel")).clicked() {
+            chosen = Some(Picked::Cancel);
+        }
+    });
+    chosen
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arguments_split_on_spaces_but_keep_quotes_together() {
+        assert_eq!(split_args(r#"--new "a b"  c"#), vec!["--new", "a b", "c"]);
+        assert_eq!(join_args(&["--new".into(), "a b".into()]), r#"--new "a b""#);
+    }
+}

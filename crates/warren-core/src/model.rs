@@ -77,6 +77,17 @@ impl Project {
             .map(|(i, a)| (ActionIndex(i), a))
     }
 
+    /// Whether `other` has the same actions in the same places, so what
+    /// Warren recorded for one action still belongs to the same action.
+    /// Editing a project that is open must keep this true.
+    pub fn same_layout(&self, other: &Self) -> bool {
+        self.actions.len() == other.actions.len()
+            && self.actions.iter().zip(&other.actions).all(|(a, b)| {
+                std::mem::discriminant(&a.kind) == std::mem::discriminant(&b.kind)
+                    && a.host == b.host
+            })
+    }
+
     pub fn action(&self, index: ActionIndex) -> Option<&Action> {
         self.actions.get(index.0)
     }

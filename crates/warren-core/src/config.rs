@@ -23,7 +23,7 @@
 //! url = "https://my-app.example.dev"
 //! ```
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::model::{
     Action, ActionIndex, ActionKind, Host, InvalidId, Project, ProjectId, Shutdown, WhenLeaving,
@@ -77,19 +77,22 @@ pub enum ActionProblem {
 }
 
 /// A project config file exactly as written.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RawProject {
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub initials: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub own_desktop: Option<bool>,
     #[serde(default)]
     pub actions: Vec<RawAction>,
 }
 
 /// The kinds of action a config can name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RawKind {
     App,
@@ -102,7 +105,17 @@ pub enum RawKind {
 }
 
 impl RawKind {
-    fn name(self) -> &'static str {
+    pub const ALL: [Self; 7] = [
+        Self::App,
+        Self::Website,
+        Self::SteamGame,
+        Self::Open,
+        Self::Tunnel,
+        Self::Compose,
+        Self::Command,
+    ];
+
+    pub fn name(self) -> &'static str {
         match self {
             Self::App => "app",
             Self::Website => "website",
@@ -116,26 +129,173 @@ impl RawKind {
 }
 
 /// One `[[actions]]` entry exactly as written.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RawAction {
     pub kind: RawKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub program: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub app_id: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tunnel: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub dir: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub run: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub on: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub when_leaving: Option<WhenLeaving>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub shutdown: Option<Shutdown>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ports: Vec<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub start_command: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub stop_command: Option<String>,
+}
+
+impl RawAction {
+    /// An action of `kind` with nothing filled in.
+    pub fn empty(kind: RawKind) -> Self {
+        Self {
+            kind,
+            program: None,
+            args: Vec::new(),
+            url: None,
+            app_id: None,
+            path: None,
+            tunnel: None,
+            dir: None,
+            run: None,
+            on: None,
+            when_leaving: None,
+            shutdown: None,
+            ports: Vec::new(),
+            start_command: None,
+            stop_command: None,
+        }
+    }
+
+    /// The config entry for a valid action. Defaults are left out, so the
+    /// file stays as short as one written by hand.
+    pub fn from_action(action: &Action) -> Self {
+        let mut raw = match &action.kind {
+            ActionKind::App { program, args } => Self {
+                program: Some(program.clone()),
+                args: args.clone(),
+                ..Self::empty(RawKind::App)
+            },
+            ActionKind::Website { url } => Self {
+                url: Some(url.clone()),
+                ..Self::empty(RawKind::Website)
+            },
+            ActionKind::SteamGame { app_id } => Self {
+                app_id: Some(*app_id),
+                ..Self::empty(RawKind::SteamGame)
+            },
+            ActionKind::Open { path } => Self {
+                path: Some(path.clone()),
+                ..Self::empty(RawKind::Open)
+            },
+            ActionKind::Tunnel { name } => Self {
+                tunnel: Some(name.clone()),
+                ..Self::empty(RawKind::Tunnel)
+            },
+            ActionKind::Compose { dir } => Self {
+                dir: Some(dir.clone()),
+                ..Self::empty(RawKind::Compose)
+            },
+            ActionKind::Command { run } => Self {
+                run: Some(run.clone()),
+                ..Self::empty(RawKind::Command)
+            },
+        };
+        raw.on = match &action.host {
+            Host::Local => None,
+            Host::Ssh(alias) => Some(alias.clone()),
+        };
+        raw.when_leaving =
+            (action.when_leaving != WhenLeaving::Keep).then_some(action.when_leaving);
+        raw.shutdown = (action.shutdown != Shutdown::Graceful).then_some(action.shutdown);
+        raw.ports = action.ports.clone();
+        raw.start_command = action.start_command.clone();
+        raw.stop_command = action.stop_command.clone();
+        raw
+    }
+}
+
+impl RawProject {
+    /// The config file for a valid project. Name, initials and colour are
+    /// always written, so the file says what the user sees.
+    pub fn from_project(project: &Project) -> Self {
+        Self {
+            name: project.name.clone(),
+            initials: Some(project.initials.clone()),
+            color: Some(project.color.clone()),
+            own_desktop: (!project.own_desktop).then_some(false),
+            actions: project.actions.iter().map(RawAction::from_action).collect(),
+        }
+    }
+
+    /// The file as TOML text.
+    pub fn to_toml(&self) -> Result<String, toml::ser::Error> {
+        toml::to_string(self)
+    }
+}
+
+/// Accented Latin letters as plain ASCII, for ids.
+fn plain_letters(c: char) -> Option<&'static str> {
+    Some(match c {
+        'á' | 'ä' | 'à' | 'â' | 'ã' | 'å' | 'ą' => "a",
+        'č' | 'ç' | 'ć' => "c",
+        'ď' => "d",
+        'é' | 'ě' | 'ë' | 'è' | 'ê' | 'ę' => "e",
+        'í' | 'ì' | 'î' | 'ï' => "i",
+        'ĺ' | 'ľ' | 'ł' => "l",
+        'ň' | 'ñ' | 'ń' => "n",
+        'ó' | 'ô' | 'ö' | 'ò' | 'õ' | 'ő' => "o",
+        'ŕ' | 'ř' => "r",
+        'š' | 'ś' => "s",
+        'ť' => "t",
+        'ú' | 'ů' | 'ü' | 'ù' | 'û' | 'ű' => "u",
+        'ý' | 'ÿ' => "y",
+        'ž' | 'ź' | 'ż' => "z",
+        'ß' => "ss",
+        _ => return None,
+    })
+}
+
+/// A project id made from a name, `My App!` -> `my-app`, that is not taken.
+pub fn new_id(name: &str, taken: impl Fn(&str) -> bool) -> ProjectId {
+    let mut base = String::new();
+    for c in name.trim().chars().flat_map(char::to_lowercase) {
+        if let Some(plain) = plain_letters(c) {
+            base.push_str(plain);
+        } else if c.is_ascii_alphanumeric() {
+            base.push(c);
+        } else if !base.ends_with('-') && !base.is_empty() {
+            base.push('-');
+        }
+    }
+    let base = base.trim_end_matches('-');
+    let base = if base.is_empty() { "project" } else { base };
+    let mut candidate = base.to_owned();
+    let mut n = 2;
+    while taken(&candidate) {
+        candidate = format!("{base}-{n}");
+        n += 1;
+    }
+    // Only lowercase ASCII letters, digits and `-` are pushed above.
+    ProjectId::new(candidate).unwrap_or_else(|_| unreachable!("slug is a valid id"))
 }
 
 /// Parses and validates one project file. `id` usually comes from the file name.
@@ -454,5 +614,80 @@ mod tests {
     fn initials_cover_one_and_many_words() {
         assert_eq!(initials_from("Gaming"), "GA");
         assert_eq!(initials_from("my app server"), "MA");
+    }
+
+    fn round_trip(id: &str, text: &str) {
+        let project = parse_project(id, text).expect("valid");
+        let written = RawProject::from_project(&project)
+            .to_toml()
+            .expect("serializes");
+        let again = parse_project(id, &written).expect("written file is valid");
+        assert_eq!(again, project, "written:\n{written}");
+    }
+
+    #[test]
+    fn written_files_read_back_the_same() {
+        for (id, text) in [
+            (
+                "my-app",
+                include_str!("../../../examples/projects/my-app.toml"),
+            ),
+            (
+                "gaming",
+                include_str!("../../../examples/projects/gaming.toml"),
+            ),
+            (
+                "communication",
+                include_str!("../../../examples/projects/communication.toml"),
+            ),
+        ] {
+            round_trip(id, text);
+        }
+        round_trip(
+            "all",
+            r##"
+            name = "Everything"
+            own_desktop = false
+            [[actions]]
+            kind = "command"
+            run = "make up"
+            on = "devbox"
+            when_leaving = "stop"
+            stop_command = "make down"
+            [[actions]]
+            kind = "app"
+            program = "C:\\Tools\\editor.exe"
+            args = ["--new", "a b"]
+            shutdown = "force"
+            when_leaving = "close"
+            [[actions]]
+            kind = "open"
+            path = "~/Documents"
+            "##,
+        );
+    }
+
+    #[test]
+    fn written_files_leave_defaults_out() {
+        let project = parse_project(
+            "p",
+            "name = \"P\"\n[[actions]]\nkind = \"website\"\nurl = \"https://example.dev\"\n",
+        )
+        .expect("valid");
+        let text = RawProject::from_project(&project).to_toml().expect("toml");
+        for default in ["when_leaving", "shutdown", "own_desktop", "on ="] {
+            assert!(!text.contains(default), "{default} in:\n{text}");
+        }
+    }
+
+    #[test]
+    fn new_ids_are_slugs_and_unique() {
+        let taken = |id: &str| id == "my-app" || id == "my-app-2";
+        assert_eq!(new_id("My App!", taken).as_str(), "my-app-3");
+        assert_eq!(
+            new_id("  Účtovníctvo 2026 ", |_| false).as_str(),
+            "uctovnictvo-2026"
+        );
+        assert_eq!(new_id("???", |_| false).as_str(), "project");
     }
 }
