@@ -5,6 +5,7 @@ members = [
     "crates/warren-store",
     "crates/warren-platform-windows",
     "crates/warren-cli",
+    "crates/warren-app",
     "crates/warren-spike",
 ]
 
