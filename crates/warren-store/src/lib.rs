@@ -68,6 +68,29 @@ pub enum StoreError {
 #[derive(Debug)]
 pub struct StateLock(#[allow(dead_code)] File);
 
+/// Warren's folder: `WARREN_DIR` if set (for testing), otherwise
+/// `~/.config/warren`.
+///
+/// Not under `AppData`: Windows redirects what packaged programs (the
+/// Command Palette extension, or a tool started from one) write there, so
+/// they would each see their own copy.
+pub fn data_dir() -> PathBuf {
+    if let Some(dir) = std::env::var_os("WARREN_DIR") {
+        return PathBuf::from(dir);
+    }
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    home.join(".config").join("warren")
+}
+
+/// Holds the path of the tray app, so the Command Palette extension can
+/// start it.
+pub fn app_path_file() -> PathBuf {
+    data_dir().join("app-path")
+}
+
 /// Switch to a project, or stop one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -76,17 +99,13 @@ pub enum Mode {
 }
 
 impl Store {
-    /// The usual places: `%APPDATA%\Warren\projects` and
-    /// `%LOCALAPPDATA%\Warren\state.json` on Windows, the current folder
-    /// elsewhere.
+    /// The usual places, in Warren's folder (see [`data_dir`]):
+    /// `projects\` and `state.json`.
     pub fn default_locations() -> Self {
-        let under = |var: &str, parts: &[&str], fallback: &str| match std::env::var_os(var) {
-            Some(dir) if cfg!(windows) => parts.iter().fold(PathBuf::from(dir), |p, s| p.join(s)),
-            _ => PathBuf::from(fallback),
-        };
+        let dir = data_dir();
         Self {
-            projects_dir: under("APPDATA", &["Warren", "projects"], "projects"),
-            state_file: under("LOCALAPPDATA", &["Warren", "state.json"], "state.json"),
+            projects_dir: dir.join("projects"),
+            state_file: dir.join("state.json"),
         }
     }
 

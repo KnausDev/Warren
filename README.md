@@ -66,7 +66,7 @@ Every action also takes `ports`, `shutdown` (`graceful` or `force`),
 
 ```sh
 cargo run -p warren-cli -- --projects examples/projects validate
-cargo run -p warren-cli -- --projects examples/projects switch my-app --world examples/world-port-taken.json
+cargo run -p warren-cli -- --projects examples/projects switch my-app --dry-run --world examples/world-port-taken.json
 ```
 
 The second command shows what a switch would do when another program holds

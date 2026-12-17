@@ -14,7 +14,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForSingleObject};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    ASFW_ANY, AllowSetForegroundWindow, MB_ICONERROR, MB_OK, MessageBoxW,
+    ASFW_ANY, AllowSetForegroundWindow, GetCursorPos, MB_ICONERROR, MB_OK, MessageBoxW,
 };
 use windows::core::{HSTRING, w};
 
@@ -74,9 +74,18 @@ impl Instance {
     }
 }
 
-/// Top left corner, in physical pixels, for a window of `size` (unscaled)
-/// in the bottom right corner of the work area, next to the tray.
-pub fn next_to_tray(size: (f32, f32), margin: f32) -> Option<(i32, i32)> {
+pub fn pointer() -> Option<(i32, i32)> {
+    let mut point = POINT::default();
+    // SAFETY: `point` is valid for the whole call.
+    unsafe { GetCursorPos(&mut point) }.ok()?;
+    Some((point.x, point.y))
+}
+
+/// Top left corner, in physical pixels, for a window of `size` (unscaled):
+/// centred on `around` but fully on screen, or next to the tray without
+/// it. The taskbar stays free.
+pub fn place(size: (f32, f32), margin: f32, around: Option<(i32, i32)>) -> Option<(i32, i32)> {
+    let point = around.map_or_else(POINT::default, |(x, y)| POINT { x, y });
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
@@ -84,15 +93,32 @@ pub fn next_to_tray(size: (f32, f32), margin: f32) -> Option<(i32, i32)> {
     let (mut dpi, mut same) = (0, 0);
     // SAFETY: all pointers are to locals that outlive the calls.
     unsafe {
-        let monitor = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTONEAREST);
+        let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
         GetMonitorInfoW(monitor, &mut info).ok().ok()?;
         GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut same).ok()?;
     }
     let scaled = |length: f32| (length * dpi as f32 / 96.0).round() as i32;
     let free = info.rcWork;
     let (width, height, margin) = (scaled(size.0), scaled(size.1), scaled(margin));
+    let (x, y) = around.unwrap_or((free.right, free.bottom));
     Some((
-        (free.right - margin - width).max(free.left),
-        (free.bottom - margin - height).max(free.top),
+        fit(
+            x - width / 2,
+            width,
+            free.left + margin,
+            free.right - margin,
+        ),
+        fit(
+            y - height / 2,
+            height,
+            free.top + margin,
+            free.bottom - margin,
+        ),
     ))
+}
+
+/// Moves `start` so that `length` fits between `low` and `high`; if it is
+/// too long, the beginning stays visible.
+fn fit(start: i32, length: i32, low: i32, high: i32) -> i32 {
+    start.min(high - length).max(low)
 }
