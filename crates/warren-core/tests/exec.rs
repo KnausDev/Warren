@@ -4,7 +4,7 @@ use warren_core::config::parse_project;
 use warren_core::exec::{Outcome, Platform, execute, reconcile};
 use warren_core::model::{Action, ActionIndex, ActionKind, Host, ProjectId};
 use warren_core::plan::{Catalog, UndoReason, plan_stop, plan_switch};
-use warren_core::state::{ActionState, ProcessIdentity, Resource, State, World};
+use warren_core::state::{ActionState, ProcessIdentity, ProjectStatus, Resource, State, World};
 
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
@@ -185,6 +185,23 @@ fn stop_undoes_everything_and_removes_the_desktop() {
     assert_eq!(state.current, None);
     reconcile(&mut state, &mut fake);
     assert!(state.projects.is_empty());
+}
+
+#[test]
+fn stopping_a_project_with_a_failure_leaves_it_stopped() {
+    let mut state = State::default();
+    let mut fake = Fake::default();
+    switch("bad", &mut state, &mut fake);
+    let catalog = catalog();
+    let bad = catalog.get(&id("bad")).expect("in catalog");
+    assert_eq!(state.status(bad), ProjectStatus::NeedsAttention);
+
+    let plan = plan_stop(&id("bad"), &catalog, &state).expect("plan");
+    execute(&plan, &catalog, &mut state, &mut fake, |_, _| {});
+    // Stopped, so it can be edited again; the old failure is gone.
+    assert_eq!(state.status(bad), ProjectStatus::Stopped);
+    let record = state.project(&id("bad")).map(|p| p.actions.len());
+    assert!(matches!(record, None | Some(0)));
 }
 
 #[test]

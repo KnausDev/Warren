@@ -23,7 +23,7 @@ warren-store = { path = "../warren-store" }
 [target.'cfg(windows)'.dependencies]
 warren-platform-windows = { path = "../warren-platform-windows" }
 anyhow.workspace = true
-eframe = { version = "0.38", default-features = false, features = ["glow"] }
+eframe = { version = "0.38", default-features = false, features = ["clipboard", "glow"] }
 png = "0.18"
 raw-window-handle = "0.6"
 tray-icon = "0.28"

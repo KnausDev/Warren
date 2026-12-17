@@ -120,15 +120,16 @@ impl State {
         let Some(record) = self.project(&project.id) else {
             return ProjectStatus::Stopped;
         };
+        // Nothing open means nothing to look after, whatever failed before.
+        if !record.is_open() {
+            return ProjectStatus::Stopped;
+        }
         if record
             .actions
             .values()
             .any(|a| !matches!(a, ActionState::Applied { .. }))
         {
             return ProjectStatus::NeedsAttention;
-        }
-        if !record.is_open() {
-            return ProjectStatus::Stopped;
         }
         if self.current.as_ref() == Some(&project.id) {
             ProjectStatus::Here
