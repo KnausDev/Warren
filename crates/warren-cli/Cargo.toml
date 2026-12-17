@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 warren-core = { path = "../warren-core" }
+warren-store = { path = "../warren-store" }
 anyhow.workspace = true
 clap.workspace = true
 serde.workspace = true
@@ -20,3 +21,6 @@ serde_json.workspace = true
 
 [lints]
 workspace = true
+
+[target.'cfg(windows)'.dependencies]
+warren-platform-windows = { path = "../warren-platform-windows" }

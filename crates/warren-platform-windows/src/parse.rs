@@ -1,0 +1,299 @@
+//! Text parsing that does not need Windows, so it is tested everywhere:
+//! command output from other computers, registry values, paths.
+
+use std::collections::BTreeMap;
+
+/// One listening TCP port, as read from `lsof`, `ss` or `docker ps`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteListener {
+    pub port: u16,
+    pub pid: u32,
+    pub process_name: String,
+    pub compose_project: Option<String>,
+}
+
+/// Section markers in the output of [`remote_snapshot_script`].
+const DOCKER_MARK: &str = "--warren-docker--";
+const LISTEN_MARK: &str = "--warren-listen--";
+
+/// Extra places where `docker` lives on macOS and Linux, because a
+/// non-interactive SSH session often has a minimal `PATH`.
+pub const REMOTE_PATH_PREFIX: &str =
+    "export PATH=\"$PATH:/usr/local/bin:/opt/homebrew/bin:$HOME/.orbstack/bin:/snap/bin\";";
+
+/// Shell script that lists published Docker ports and listening TCP ports.
+pub fn remote_snapshot_script() -> String {
+    format!(
+        "{REMOTE_PATH_PREFIX} echo '{DOCKER_MARK}'; \
+         docker ps --format '{{{{.Label \"com.docker.compose.project\"}}}}|{{{{.Ports}}}}' 2>/dev/null; \
+         echo '{LISTEN_MARK}'; \
+         lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null || ss -ltnpH 2>/dev/null; true"
+    )
+}
+
+/// Parses the output of [`remote_snapshot_script`]. Docker-published ports
+/// win over the plain listener on the same port, because they say which
+/// Compose project owns it.
+pub fn parse_remote_snapshot(output: &str) -> BTreeMap<u16, RemoteListener> {
+    let mut docker = Vec::new();
+    let mut listen = Vec::new();
+    let mut section = None;
+    for line in output.lines() {
+        let line = line.trim();
+        match line {
+            DOCKER_MARK => section = Some(&mut docker),
+            LISTEN_MARK => section = Some(&mut listen),
+            "" => {}
+            _ => {
+                if let Some(lines) = section.as_mut() {
+                    lines.push(line);
+                }
+            }
+        }
+    }
+
+    let mut ports = BTreeMap::new();
+    for line in listen {
+        if let Some(listener) = parse_lsof_line(line).or_else(|| parse_ss_line(line)) {
+            ports.entry(listener.port).or_insert(listener);
+        }
+    }
+    for (project, port) in docker.iter().flat_map(|line| parse_docker_ps_line(line)) {
+        let entry = ports.entry(port).or_insert_with(|| RemoteListener {
+            port,
+            pid: 0,
+            process_name: "docker".into(),
+            compose_project: None,
+        });
+        entry.compose_project = project;
+    }
+    ports
+}
+
+/// `<compose project>|<ports>` from `docker ps`, into (project, host port) pairs.
+/// Ports look like `0.0.0.0:5432->5432/tcp, :::5432->5432/tcp, 6379/tcp`.
+pub fn parse_docker_ps_line(line: &str) -> Vec<(Option<String>, u16)> {
+    let (project, ports) = line.split_once('|').unwrap_or(("", line));
+    let project = (!project.trim().is_empty()).then(|| project.trim().to_owned());
+    let mut seen = Vec::new();
+    for mapping in ports.split(',') {
+        let Some((host, _container)) = mapping.trim().split_once("->") else {
+            continue;
+        };
+        let Some(port) = host.rsplit(':').next().and_then(|p| p.parse::<u16>().ok()) else {
+            continue;
+        };
+        if !seen.contains(&port) {
+            seen.push(port);
+        }
+    }
+    seen.into_iter()
+        .map(|port| (project.clone(), port))
+        .collect()
+}
+
+/// `postgres 812 user 7u IPv4 0x1 0t0 TCP *:5432 (LISTEN)`
+pub fn parse_lsof_line(line: &str) -> Option<RemoteListener> {
+    let fields: Vec<&str> = line.split_whitespace().collect();
+    if fields.len() < 4 || fields.last() != Some(&"(LISTEN)") || fields[0] == "COMMAND" {
+        return None;
+    }
+    let name = fields[fields.len() - 2];
+    let port = name.rsplit(':').next()?.parse().ok()?;
+    Some(RemoteListener {
+        port,
+        pid: fields[1].parse().ok()?,
+        process_name: fields[0].to_owned(),
+        compose_project: None,
+    })
+}
+
+/// `LISTEN 0 244 0.0.0.0:5432 0.0.0.0:* users:(("postgres",pid=812,fd=7))`
+pub fn parse_ss_line(line: &str) -> Option<RemoteListener> {
+    let fields: Vec<&str> = line.split_whitespace().collect();
+    if fields.first() != Some(&"LISTEN") || fields.len() < 4 {
+        return None;
+    }
+    let port = fields[3].rsplit(':').next()?.parse().ok()?;
+    let users = fields.iter().find(|f| f.starts_with("users:"));
+    let process_name = users
+        .and_then(|u| u.split('"').nth(1))
+        .unwrap_or("unknown")
+        .to_owned();
+    let pid = users
+        .and_then(|u| u.split("pid=").nth(1))
+        .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(0);
+    Some(RemoteListener {
+        port,
+        pid,
+        process_name,
+        compose_project: None,
+    })
+}
+
+/// The project name Docker Compose derives from a folder: its last path
+/// component, lowercased, keeping only `a-z`, `0-9`, `_` and `-`.
+pub fn compose_project_name(dir: &str) -> String {
+    let last = dir
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(dir);
+    last.chars()
+        .flat_map(char::to_lowercase)
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect()
+}
+
+/// A folder for a POSIX shell, in double quotes, with a leading `~` turned
+/// into `$HOME` so it still expands.
+pub fn shell_dir(dir: &str) -> String {
+    let (prefix, rest) = match dir.strip_prefix("~/") {
+        Some(rest) => ("$HOME/", rest),
+        None if dir == "~" => ("$HOME", ""),
+        None => ("", dir),
+    };
+    let escaped: String = rest
+        .chars()
+        .flat_map(|c| match c {
+            '"' | '$' | '`' | '\\' => vec!['\\', c],
+            _ => vec![c],
+        })
+        .collect();
+    format!("\"{prefix}{escaped}\"")
+}
+
+/// The program in a registry `shell\open\command` value:
+/// `"C:\Program Files\App\app.exe" --single-argument %1` -> the quoted path.
+pub fn command_program(command: &str) -> Option<String> {
+    let command = command.trim();
+    if let Some(rest) = command.strip_prefix('"') {
+        return rest.split('"').next().map(str::to_owned);
+    }
+    command.split_whitespace().next().map(str::to_owned)
+}
+
+/// Arguments that open `url` in a new window of the given browser executable.
+pub fn new_window_args(browser_exe: &str, url: &str) -> Vec<String> {
+    let name = file_name(browser_exe).to_ascii_lowercase();
+    let gecko = [
+        "firefox.exe",
+        "zen.exe",
+        "librewolf.exe",
+        "waterfox.exe",
+        "floorp.exe",
+    ];
+    if gecko.contains(&name.as_str()) {
+        vec!["-new-window".into(), url.into()]
+    } else {
+        vec!["--new-window".into(), url.into()]
+    }
+}
+
+/// The last component of a Windows or POSIX path.
+pub fn file_name(path: &str) -> &str {
+    path.rsplit(['\\', '/']).next().unwrap_or(path)
+}
+
+/// The executable name a program setting most likely runs as:
+/// `notepad` -> `notepad.exe`, `C:\Apps\x.exe` -> `x.exe`.
+pub fn exe_name(program: &str) -> String {
+    let name = file_name(program).to_ascii_lowercase();
+    if name.ends_with(".exe") {
+        name
+    } else {
+        format!("{name}.exe")
+    }
+}
+
+/// Last lines of a command's error output, for error messages.
+pub fn tail(text: &str, lines: usize) -> String {
+    let all: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    all[all.len().saturating_sub(lines)..].join(" | ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn docker_ps_ports() {
+        assert_eq!(
+            parse_docker_ps_line("my-app|0.0.0.0:5432->5432/tcp, :::5432->5432/tcp, 6379/tcp"),
+            vec![(Some("my-app".into()), 5432)]
+        );
+        assert_eq!(
+            parse_docker_ps_line("|127.0.0.1:8080->80/tcp"),
+            vec![(None, 8080)]
+        );
+        assert!(parse_docker_ps_line("my-app|").is_empty());
+    }
+
+    #[test]
+    fn lsof_and_ss_lines() {
+        let l = parse_lsof_line("postgres  812 me  7u  IPv4 0x1  0t0  TCP *:5432 (LISTEN)")
+            .expect("parsed");
+        assert_eq!(
+            (l.port, l.pid, l.process_name.as_str()),
+            (5432, 812, "postgres")
+        );
+        assert!(parse_lsof_line("COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME").is_none());
+
+        let s = parse_ss_line(
+            r#"LISTEN 0 244 0.0.0.0:5432 0.0.0.0:* users:(("postgres",pid=812,fd=7))"#,
+        )
+        .expect("parsed");
+        assert_eq!(
+            (s.port, s.pid, s.process_name.as_str()),
+            (5432, 812, "postgres")
+        );
+        let v6 = parse_ss_line("LISTEN 0 4096 [::]:22 [::]:*").expect("parsed");
+        assert_eq!((v6.port, v6.pid), (22, 0));
+    }
+
+    #[test]
+    fn remote_snapshot_prefers_docker_owner() {
+        let output = "--warren-docker--\nmy-app|0.0.0.0:5432->5432/tcp\n--warren-listen--\n\
+                      COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\n\
+                      com.docke 501 me 7u IPv6 0x1 0t0 TCP *:5432 (LISTEN)\n\
+                      sshd 99 root 3u IPv4 0x2 0t0 TCP *:22 (LISTEN)\n";
+        let ports = parse_remote_snapshot(output);
+        assert_eq!(ports[&5432].compose_project.as_deref(), Some("my-app"));
+        assert_eq!(ports[&5432].pid, 501);
+        assert_eq!(ports[&22].process_name, "sshd");
+    }
+
+    #[test]
+    fn compose_names_and_shell_dirs() {
+        assert_eq!(compose_project_name("~/src/My_App.v2/"), "my_appv2");
+        assert_eq!(compose_project_name(r"C:\src\my-app"), "my-app");
+        assert_eq!(shell_dir("~/src/my app"), "\"$HOME/src/my app\"");
+        assert_eq!(shell_dir("/srv/$x"), "\"/srv/\\$x\"");
+    }
+
+    #[test]
+    fn registry_commands_and_browsers() {
+        let cmd = r#""C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --single-argument %1"#;
+        let exe = command_program(cmd).expect("program");
+        assert_eq!(file_name(&exe), "msedge.exe");
+        assert_eq!(
+            new_window_args(&exe, "https://a.example")[0],
+            "--new-window"
+        );
+        assert_eq!(
+            new_window_args(r"C:\Zen\zen.exe", "https://a.example")[0],
+            "-new-window"
+        );
+        assert_eq!(exe_name("notepad"), "notepad.exe");
+        assert_eq!(exe_name(r"C:\Apps\Zed.exe"), "zed.exe");
+    }
+
+    #[test]
+    fn script_has_markers() {
+        let script = remote_snapshot_script();
+        assert!(script.contains(DOCKER_MARK) && script.contains(LISTEN_MARK));
+        assert!(script.contains(r#"{{.Label "com.docker.compose.project"}}|{{.Ports}}"#));
+    }
+}

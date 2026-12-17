@@ -1,0 +1,34 @@
+//! Warren's tray app.
+//!
+//! A flyout next to the tray lists the projects. Clicking one switches to
+//! it: Warren leaves the current project, opens the new one on its own
+//! desktop and shows every step as it happens.
+
+// No console window behind the tray app.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+#[cfg(windows)]
+mod app;
+#[cfg(windows)]
+mod system;
+#[cfg(windows)]
+mod theme;
+#[cfg(windows)]
+mod tray;
+
+#[cfg(windows)]
+fn main() -> std::process::ExitCode {
+    match app::run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(err) => {
+            system::show_error(&format!("{err:#}"));
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn main() -> std::process::ExitCode {
+    eprintln!("The Warren tray app runs on Windows only. Try the `warren` command line.");
+    std::process::ExitCode::FAILURE
+}

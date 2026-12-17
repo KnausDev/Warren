@@ -1,0 +1,715 @@
+//! The flyout: projects, their status, and what Warren is doing.
+
+use std::mem;
+use std::process::Command;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use anyhow::anyhow;
+use eframe::egui::{
+    self, Align2, Color32, Frame, Id, Key, Margin, Pos2, Rect, RichText, ScrollArea, Sense, Stroke,
+    StrokeKind, TextEdit, Ui, UiBuilder, Vec2, ViewportBuilder, ViewportCommand,
+};
+use warren_core::exec::{Outcome, Report, StepReport};
+use warren_core::model::{Project, ProjectId};
+use warren_core::plan::Catalog;
+use warren_core::state::{ActionState, ProjectStatus, State};
+use warren_platform_windows::WindowsPlatform;
+use warren_store::{Mode, Store};
+use windows::Win32::Foundation::HWND;
+
+use crate::system::{self, Instance};
+use crate::theme;
+use crate::tray::{Light, Tray};
+
+const SIZE: Vec2 = Vec2::new(420.0, 560.0);
+/// Distance from the taskbar and the edge of the screen.
+const MARGIN: f32 = 12.0;
+const OUT_OF_SIGHT: Pos2 = Pos2::new(-20_000.0, -20_000.0);
+/// eframe shows the window once at the start; these frames undo that.
+const STARTING_FRAMES: u64 = 3;
+const HEADER: f32 = 64.0;
+const FOOTER: f32 = 52.0;
+const ROW: f32 = 58.0;
+
+/// Requests from outside the window: the tray and a second start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Request {
+    Toggle,
+    Show,
+    Quit,
+}
+
+/// Sends a request and wakes the app to read it.
+#[derive(Clone)]
+pub struct Requests {
+    sender: Sender<Request>,
+    ctx: egui::Context,
+}
+
+impl Requests {
+    pub fn send(&self, request: Request) {
+        // Fails only while the app shuts down.
+        let _ = self.sender.send(request);
+        self.ctx.request_repaint();
+    }
+}
+
+/// Messages from the worker thread that runs a switch.
+enum Progress {
+    Step(StepReport),
+    Finished(Result<Report, String>),
+}
+
+/// A switch or stop that is running, or the last one that finished.
+struct Job {
+    project: String,
+    mode: Mode,
+    steps: Vec<StepReport>,
+    /// `None` while running.
+    result: Option<Result<(), String>>,
+    inbox: Receiver<Progress>,
+}
+
+impl Job {
+    fn running(&self) -> bool {
+        self.result.is_none()
+    }
+
+    fn problems(&self) -> Vec<String> {
+        let mut problems: Vec<String> = self
+            .steps
+            .iter()
+            .filter_map(|s| match &s.outcome {
+                Outcome::Blocked(why) | Outcome::Failed(why) => Some(format!("{}: {why}", s.step)),
+                _ => None,
+            })
+            .collect();
+        if let Some(Err(err)) = &self.result {
+            problems.push(err.clone());
+        }
+        problems
+    }
+}
+
+/// What the page wants done.
+enum Action {
+    Run(ProjectId, Mode),
+    Dismiss,
+    OpenFolder,
+    Reload,
+    Quit,
+    Hide,
+}
+
+struct App {
+    store: Store,
+    catalog: Result<Catalog, String>,
+    state: State,
+    job: Option<Job>,
+    query: String,
+    wants_focus: bool,
+    tray: Tray,
+    requests: Requests,
+    inbox: Receiver<Request>,
+    window: Option<HWND>,
+    visible: bool,
+    had_focus: bool,
+    hidden_at: Option<Instant>,
+    quitting: bool,
+}
+
+pub fn run() -> anyhow::Result<()> {
+    let Some(instance) = Instance::acquire()? else {
+        // The running copy has been asked to show itself.
+        return Ok(());
+    };
+    let options = eframe::NativeOptions {
+        viewport: ViewportBuilder::default()
+            .with_title("Warren")
+            .with_inner_size(SIZE)
+            .with_resizable(false)
+            .with_decorations(false)
+            .with_transparent(true)
+            .with_taskbar(false)
+            .with_always_on_top()
+            .with_position(OUT_OF_SIGHT)
+            .with_active(false),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "warren",
+        options,
+        Box::new(move |cc| Ok(Box::new(App::new(cc, instance)?))),
+    )
+    .map_err(|e| anyhow!("{e}"))
+}
+
+impl App {
+    fn new(cc: &eframe::CreationContext<'_>, instance: Instance) -> anyhow::Result<Self> {
+        theme::apply(&cc.egui_ctx);
+        theme::make_translucent(cc);
+        let (sender, inbox) = mpsc::channel();
+        let requests = Requests {
+            sender,
+            ctx: cc.egui_ctx.clone(),
+        };
+        let tray = Tray::new(&requests)?;
+        instance.on_second_start({
+            let requests = requests.clone();
+            move || requests.send(Request::Show)
+        });
+        let mut app = Self {
+            store: Store::default_locations(),
+            catalog: Ok(Catalog::new()),
+            state: State::default(),
+            job: None,
+            query: String::new(),
+            wants_focus: false,
+            tray,
+            requests,
+            inbox,
+            window: theme::hwnd(cc),
+            visible: false,
+            had_focus: false,
+            hidden_at: None,
+            quitting: false,
+        };
+        app.reload();
+        Ok(app)
+    }
+
+    /// Reads the project files and the state again, and notices windows
+    /// the user closed.
+    fn reload(&mut self) {
+        self.catalog = self.store.catalog().map_err(|e| describe(&e));
+        if self.job.as_ref().is_some_and(Job::running) {
+            // The worker owns the state file right now.
+            return;
+        }
+        match self.store.refreshed_state(&mut WindowsPlatform::new()) {
+            Ok(state) => self.state = state,
+            Err(err) => self.catalog = Err(describe(&err)),
+        }
+    }
+
+    fn show(&mut self, ctx: &egui::Context) {
+        self.reload();
+        if let Some((x, y)) = system::next_to_tray(SIZE.into(), MARGIN) {
+            let position = Pos2::new(x as f32, y as f32) / ctx.pixels_per_point();
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(position));
+        }
+        // Visible on every desktop, so it stays in front while switching.
+        if let Some(window) = self.window {
+            let _ = winvd::pin_window(window);
+        }
+        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(ViewportCommand::Focus);
+        self.visible = true;
+        self.had_focus = false;
+        self.wants_focus = true;
+    }
+
+    fn hide(&mut self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        self.visible = false;
+        self.hidden_at = Some(Instant::now());
+    }
+
+    fn handle(&mut self, ctx: &egui::Context, request: Request) {
+        // Clicking the tray icon takes the focus, which hides the flyout
+        // before the click arrives. That click meant "close".
+        let just_hidden = self
+            .hidden_at
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(400));
+        match request {
+            Request::Toggle if self.visible => self.hide(ctx),
+            Request::Toggle if just_hidden => {}
+            Request::Toggle | Request::Show => self.show(ctx),
+            Request::Quit => {
+                self.quitting = true;
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+        }
+    }
+
+    fn act(&mut self, ctx: &egui::Context, action: Action) {
+        match action {
+            Action::Run(project, mode) => self.start(project, mode),
+            Action::Dismiss => self.job = None,
+            Action::OpenFolder => {
+                let dir = self.store.projects_dir.clone();
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = Command::new("explorer.exe").arg(dir).spawn();
+            }
+            Action::Reload => self.reload(),
+            Action::Quit => self.handle(ctx, Request::Quit),
+            Action::Hide => self.hide(ctx),
+        }
+    }
+
+    /// Runs a switch or stop on a worker thread; the UI follows its steps.
+    fn start(&mut self, project: ProjectId, mode: Mode) {
+        if self.job.as_ref().is_some_and(Job::running) {
+            return;
+        }
+        let name = self.project_name(&project);
+        let (sender, inbox) = mpsc::channel();
+        let store = self.store.clone();
+        let ctx = self.requests.ctx.clone();
+        thread::spawn(move || run_job(&store, &project, mode, &sender, &ctx));
+        self.job = Some(Job {
+            project: name,
+            mode,
+            steps: Vec::new(),
+            result: None,
+            inbox,
+        });
+    }
+
+    fn project_name(&self, id: &ProjectId) -> String {
+        self.catalog
+            .as_ref()
+            .ok()
+            .and_then(|c| c.get(id))
+            .map_or_else(|| id.to_string(), |p| p.name.clone())
+    }
+
+    fn poll_job(&mut self) {
+        let Some(job) = &mut self.job else { return };
+        let mut finished = false;
+        while let Ok(progress) = job.inbox.try_recv() {
+            match progress {
+                Progress::Step(step) => job.steps.push(step),
+                Progress::Finished(result) => {
+                    job.result = Some(result.map(|_| ()));
+                    finished = true;
+                }
+            }
+        }
+        if finished {
+            let clean = job.problems().is_empty();
+            if let Ok(state) = self.store.state() {
+                self.state = state;
+            }
+            if clean {
+                self.job = None;
+            }
+        }
+    }
+
+    fn update_tray(&mut self) {
+        let current = self.state.current.as_ref().map(|id| self.project_name(id));
+        let (light, text) = match &self.job {
+            Some(job) if job.running() => (Light::Busy, format!("Warren: opening {}", job.project)),
+            Some(_) => (
+                Light::Problem,
+                "Warren: something needs attention".to_owned(),
+            ),
+            None => match current {
+                Some(name) => (Light::Off, format!("Warren: {name}")),
+                None => (Light::Off, "Warren".to_owned()),
+            },
+        };
+        self.tray.show(light, text);
+    }
+
+    fn page(&mut self, ui: &mut Ui) -> Option<Action> {
+        let all = ui.max_rect();
+        let painter = ui.painter().clone();
+        painter.rect_filled(all, 0.0, Color32::from_rgba_unmultiplied(32, 32, 32, 120));
+        let (header, rest) = all.split_top_bottom_at_y(all.top() + HEADER);
+        let (body, footer) = rest.split_top_bottom_at_y(all.bottom() - FOOTER);
+        painter.rect_filled(footer, 0.0, Color32::from_black_alpha(36));
+        let line = Stroke::new(1.0, theme::white(26));
+        painter.hline(all.x_range(), header.bottom(), line);
+        painter.hline(all.x_range(), footer.top(), line);
+
+        let mut action = self.header(ui, header);
+        let body = body.shrink(8.0);
+        let job_height = self.job.as_ref().map_or(0.0, job_height);
+        let (list, job_area) = body.split_top_bottom_at_y(body.bottom() - job_height);
+        if let Some(a) = self.list(ui, list) {
+            action = Some(a);
+        }
+        if let Some(job) = &self.job
+            && let Some(a) = job_card(ui, job_area, job)
+        {
+            action = Some(a);
+        }
+        footer_bar(ui, footer.shrink2(Vec2::new(10.0, 0.0))).or(action)
+    }
+
+    fn header(&mut self, ui: &mut Ui, area: Rect) -> Option<Action> {
+        let painter = ui.painter();
+        let middle = area.center().y;
+        painter.text(
+            Pos2::new(area.left() + 18.0, middle - 11.0),
+            Align2::LEFT_CENTER,
+            "Warren",
+            theme::bold(17.0),
+            theme::TEXT,
+        );
+        let current = match &self.state.current {
+            Some(id) => format!("You are in {}", self.project_name(id)),
+            None => "No project open".to_owned(),
+        };
+        painter.text(
+            Pos2::new(area.left() + 18.0, middle + 12.0),
+            Align2::LEFT_CENTER,
+            current,
+            theme::regular(12.5),
+            theme::QUIET,
+        );
+        let input = Rect::from_min_max(
+            Pos2::new(area.right() - 190.0, middle - 16.0),
+            Pos2::new(area.right() - 14.0, middle + 16.0),
+        );
+        let response = ui.put(
+            input,
+            TextEdit::singleline(&mut self.query)
+                .id(Id::unique("search projects"))
+                .font(theme::regular(14.0))
+                .hint_text(RichText::new("Search projects").color(theme::HINT))
+                .frame(Frame::NONE.inner_margin(Margin::symmetric(10, 7))),
+        );
+        ui.painter().rect(
+            input,
+            4.0,
+            theme::white(12),
+            Stroke::new(1.0, theme::white(40)),
+            StrokeKind::Inside,
+        );
+        if mem::take(&mut self.wants_focus) {
+            response.request_focus();
+        }
+        let escape = ui.input(|i| i.key_pressed(Key::Escape));
+        escape.then_some(Action::Hide)
+    }
+
+    fn list(&mut self, ui: &mut Ui, area: Rect) -> Option<Action> {
+        let catalog = match &self.catalog {
+            Ok(catalog) => catalog,
+            Err(err) => {
+                let text = format!("Can't read the projects.\n\n{err}");
+                ui.scope_builder(UiBuilder::new().max_rect(area.shrink(10.0)), |ui| {
+                    ui.label(
+                        RichText::new(text)
+                            .font(theme::regular(13.0))
+                            .color(theme::RED),
+                    );
+                });
+                return None;
+            }
+        };
+        if catalog.is_empty() {
+            ui.scope_builder(UiBuilder::new().max_rect(area.shrink(10.0)), |ui| {
+                ui.label(
+                    RichText::new(
+                        "No projects yet.\n\nPut one .toml file per project into the projects folder (button below).",
+                    )
+                    .font(theme::regular(13.0))
+                    .color(theme::QUIET),
+                );
+            });
+            return None;
+        }
+        let query = self.query.trim().to_lowercase();
+        let found: Vec<&Project> = catalog
+            .values()
+            .filter(|p| p.name.to_lowercase().contains(&query) || p.id.as_str().contains(&query))
+            .collect();
+        let busy = self.job.as_ref().is_some_and(Job::running);
+        let mut action = None;
+        if !busy
+            && ui.input(|i| i.key_pressed(Key::Enter))
+            && let Some(first) = found.first()
+        {
+            action = Some(Action::Run(first.id.clone(), Mode::Switch));
+        }
+        ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
+            ScrollArea::vertical().id_salt("projects").show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                for project in found {
+                    if let Some(a) = row(ui, project, &self.state, busy) {
+                        action = Some(a);
+                    }
+                }
+            });
+        });
+        action
+    }
+}
+
+fn run_job(
+    store: &Store,
+    project: &ProjectId,
+    mode: Mode,
+    sender: &Sender<Progress>,
+    ctx: &egui::Context,
+) {
+    let mut platform = WindowsPlatform::new();
+    let result = store.run(&mut platform, project, mode, |step| {
+        let _ = sender.send(Progress::Step(step.clone()));
+        ctx.request_repaint();
+    });
+    let _ = sender.send(Progress::Finished(result.map_err(|e| describe(&e))));
+    ctx.request_repaint();
+}
+
+/// One project: its colour and initials, name, status, and Stop when open.
+fn row(ui: &mut Ui, project: &Project, state: &State, busy: bool) -> Option<Action> {
+    let size = Vec2::new(ui.available_width(), ROW);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let status = state.status(project);
+    let painter = ui.painter();
+    if response.hovered() && !busy {
+        painter.rect_filled(rect, 6.0, theme::white(18));
+    }
+    if status == ProjectStatus::Here {
+        painter.rect_filled(
+            Rect::from_min_size(
+                rect.left_top() + Vec2::new(0.0, 16.0),
+                Vec2::new(3.0, ROW - 32.0),
+            ),
+            2.0,
+            theme::ACCENT,
+        );
+    }
+    let badge = Rect::from_center_size(
+        Pos2::new(rect.left() + 32.0, rect.center().y),
+        Vec2::splat(34.0),
+    );
+    painter.rect_filled(badge, 7.0, theme::project_color(&project.color));
+    painter.text(
+        badge.center(),
+        Align2::CENTER_CENTER,
+        &project.initials,
+        theme::bold(14.0),
+        Color32::WHITE,
+    );
+
+    let text_left = rect.left() + 60.0;
+    painter.text(
+        Pos2::new(text_left, rect.center().y - 9.0),
+        Align2::LEFT_CENTER,
+        &project.name,
+        theme::bold(14.0),
+        theme::TEXT,
+    );
+    let (dot, words) = status_words(project, state, status);
+    painter.circle_filled(Pos2::new(text_left + 4.0, rect.center().y + 11.0), 4.0, dot);
+    painter.text(
+        Pos2::new(text_left + 14.0, rect.center().y + 11.0),
+        Align2::LEFT_CENTER,
+        words,
+        theme::regular(12.5),
+        theme::QUIET,
+    );
+
+    let mut action = None;
+    let open = status != ProjectStatus::Stopped;
+    if open && !busy {
+        let stop = Rect::from_center_size(
+            Pos2::new(rect.right() - 40.0, rect.center().y),
+            Vec2::new(60.0, 30.0),
+        );
+        let stop_response = ui.put(
+            stop,
+            egui::Button::new(RichText::new("Stop").font(theme::regular(13.0))),
+        );
+        if stop_response
+            .on_hover_text("Close everything Warren opened for this project")
+            .clicked()
+        {
+            action = Some(Action::Run(project.id.clone(), Mode::Stop));
+        }
+    }
+    if action.is_none() && response.clicked() && !busy {
+        action = Some(Action::Run(project.id.clone(), Mode::Switch));
+    }
+    action
+}
+
+fn status_words(project: &Project, state: &State, status: ProjectStatus) -> (Color32, String) {
+    match status {
+        ProjectStatus::Here => (theme::GREEN, "You are here".to_owned()),
+        ProjectStatus::Running => (theme::GREEN, "Open on its desktop".to_owned()),
+        ProjectStatus::Stopped => (theme::GRAY, "Not open".to_owned()),
+        ProjectStatus::NeedsAttention => {
+            let record = state.project(&project.id);
+            let first = record.and_then(|r| {
+                r.actions.values().find_map(|a| match a {
+                    ActionState::Failed { reason } => Some(reason.clone()),
+                    ActionState::ClosedByUser => {
+                        Some("something was closed outside Warren".to_owned())
+                    }
+                    ActionState::Applied { .. } => None,
+                })
+            });
+            (
+                theme::YELLOW,
+                first.unwrap_or_else(|| "needs attention".to_owned()),
+            )
+        }
+    }
+}
+
+fn job_height(job: &Job) -> f32 {
+    let lines = if job.running() {
+        job.steps.len().min(6) + 1
+    } else {
+        job.problems().len().min(5) + 1
+    };
+    40.0 + lines as f32 * 20.0 + if job.running() { 0.0 } else { 36.0 }
+}
+
+/// What the running switch is doing, or what went wrong in the last one.
+fn job_card(ui: &mut Ui, area: Rect, job: &Job) -> Option<Action> {
+    let card = area.shrink2(Vec2::new(2.0, 4.0));
+    ui.painter().rect(
+        card,
+        6.0,
+        theme::white(14),
+        Stroke::new(1.0, theme::white(24)),
+        StrokeKind::Inside,
+    );
+    let mut action = None;
+    ui.scope_builder(
+        UiBuilder::new().max_rect(card.shrink2(Vec2::new(14.0, 10.0))),
+        |ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            let verb = match job.mode {
+                Mode::Switch => "Opening",
+                Mode::Stop => "Stopping",
+            };
+            if job.running() {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(14.0).color(theme::ACCENT));
+                    ui.label(
+                        RichText::new(format!("{verb} {}", job.project)).font(theme::bold(13.5)),
+                    );
+                });
+                let skip = job.steps.len().saturating_sub(6);
+                for step in &job.steps[skip..] {
+                    let (color, mark) = match &step.outcome {
+                        Outcome::Done => (theme::GREEN, "✓"),
+                        Outcome::Skipped(_) => (theme::GRAY, "–"),
+                        Outcome::Blocked(_) => (theme::YELLOW, "!"),
+                        Outcome::Failed(_) => (theme::RED, "✕"),
+                    };
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(mark).color(color).font(theme::bold(13.0)));
+                        ui.label(
+                            RichText::new(step.step.to_string())
+                                .font(theme::regular(12.5))
+                                .color(theme::QUIET),
+                        );
+                    });
+                }
+            } else {
+                ui.label(
+                    RichText::new(format!("{} {} needs your attention", verb, job.project))
+                        .font(theme::bold(13.5))
+                        .color(theme::YELLOW),
+                );
+                for problem in job.problems().iter().take(5) {
+                    ui.label(
+                        RichText::new(problem)
+                            .font(theme::regular(12.5))
+                            .color(theme::QUIET),
+                    );
+                }
+                ui.add_space(6.0);
+                if ui
+                    .button(RichText::new("OK").font(theme::regular(13.0)))
+                    .clicked()
+                {
+                    action = Some(Action::Dismiss);
+                }
+            }
+        },
+    );
+    action
+}
+
+fn footer_bar(ui: &mut Ui, area: Rect) -> Option<Action> {
+    let mut action = None;
+    ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
+        ui.horizontal_centered(|ui| {
+            let button = |text: &str| {
+                egui::Button::new(RichText::new(text).font(theme::regular(13.0)))
+                    .min_size(Vec2::new(0.0, 32.0))
+            };
+            if ui.add(button("Projects folder")).clicked() {
+                action = Some(Action::OpenFolder);
+            }
+            if ui.add(button("Reload")).clicked() {
+                action = Some(Action::Reload);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(button("Quit")).clicked() {
+                    action = Some(Action::Quit);
+                }
+            });
+        });
+    });
+    action
+}
+
+/// An error with its causes, on one line.
+fn describe(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(cause.to_string().lines().next().unwrap_or_default());
+        source = cause.source();
+    }
+    text
+}
+
+impl eframe::App for App {
+    /// Also runs while the window is hidden.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        while let Ok(request) = self.inbox.try_recv() {
+            self.handle(ctx, request);
+        }
+        self.poll_job();
+        self.update_tray();
+    }
+
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let (focused, close_requested) =
+            ctx.input(|i| (i.viewport().focused, i.viewport().close_requested()));
+        if close_requested && !self.quitting {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.hide(&ctx);
+        }
+        if !self.visible {
+            if ctx.cumulative_frame_nr() < STARTING_FRAMES {
+                ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            }
+        } else {
+            match focused {
+                Some(true) => self.had_focus = true,
+                // Switching desktops takes the focus too; keep the flyout
+                // open while Warren works so the user sees the steps.
+                Some(false) if self.had_focus && !self.job.as_ref().is_some_and(Job::running) => {
+                    self.hide(&ctx)
+                }
+                _ => {}
+            }
+        }
+        if let Some(action) = self.page(ui) {
+            self.act(&ctx, action);
+            ctx.request_repaint();
+        }
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+}

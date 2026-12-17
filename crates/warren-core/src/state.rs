@@ -28,9 +28,14 @@ pub enum Resource {
         host: Host,
         process: ProcessIdentity,
     },
+    /// A window. `adopted` windows were already open before Warren used them
+    /// (a single-instance app moved to the project's desktop); Warren never
+    /// closes those.
     Window {
         process: ProcessIdentity,
         window: u64,
+        #[serde(default)]
+        adopted: bool,
     },
     Compose {
         host: Host,

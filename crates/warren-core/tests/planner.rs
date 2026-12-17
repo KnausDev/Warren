@@ -88,6 +88,7 @@ fn window(pid: u32) -> Resource {
     Resource::Window {
         process: ProcessIdentity { pid, started: 1 },
         window: 7,
+        adopted: false,
     }
 }
 
@@ -167,7 +168,7 @@ fn leaving_undoes_only_close_and_stop_actions_newest_first() {
 }
 
 #[test]
-fn switching_to_a_running_project_only_goes_to_its_desktop() {
+fn switching_to_a_running_project_reopens_only_what_is_closed() {
     let state = State {
         current: None,
         projects: BTreeMap::from([(id("gaming"), applied(&[(0, window(20))]))]),
@@ -176,6 +177,9 @@ fn switching_to_a_running_project_only_goes_to_its_desktop() {
     assert_eq!(
         plan.steps,
         vec![
+            Step::EnsureDesktop {
+                project: id("gaming")
+            },
             Step::GoToDesktop {
                 project: id("gaming")
             },
