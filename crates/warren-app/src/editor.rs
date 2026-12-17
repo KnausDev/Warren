@@ -5,8 +5,8 @@
 //! validation as loading one, so there is exactly one set of rules.
 
 use eframe::egui::{
-    self, Align, Align2, Color32, ComboBox, Frame, Layout, Margin, Rect, RichText, ScrollArea,
-    Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2,
+    self, Align, Align2, Color32, ComboBox, Layout, Rect, RichText, ScrollArea, Sense, Stroke,
+    StrokeKind, TextEdit, Ui, UiBuilder, Vec2,
 };
 use warren_core::config::{ConfigError, RawAction, RawKind, RawProject};
 use warren_core::model::{Project, ProjectId, Shutdown, WhenLeaving};
@@ -697,26 +697,13 @@ fn theme_card(ui: &Ui, rect: Rect) {
 }
 
 fn field(ui: &mut Ui, value: &mut String, width: f32, hint: &str) -> egui::Response {
-    let response = ui.add_sized(
+    ui.add_sized(
         [width, 32.0],
         TextEdit::singleline(value)
             .font(theme::regular(14.0))
             .hint_text(RichText::new(hint).color(theme::HINT))
-            .frame(Frame::NONE.inner_margin(Margin::symmetric(10, 7))),
-    );
-    let stroke = if response.has_focus() {
-        Stroke::new(1.5, theme::ACCENT)
-    } else {
-        Stroke::new(1.0, theme::white(48))
-    };
-    ui.painter().rect(
-        response.rect,
-        4.0,
-        theme::white(12),
-        stroke,
-        StrokeKind::Inside,
-    );
-    response
+            .frame(theme::field_frame()),
+    )
 }
 
 fn caption(ui: &mut Ui, text: &str) {
@@ -830,8 +817,14 @@ fn action_detail(ui: &mut Ui, action: &mut DraftAction, open: bool) {
     }
 }
 
-/// The template picker for "Add project". Returns the chosen draft.
-pub fn templates(ui: &mut Ui, area: Rect) -> Option<Draft> {
+/// What the template picker wants.
+pub enum Picked {
+    Template(Draft),
+    Cancel,
+}
+
+/// The template picker for "Add project".
+pub fn templates(ui: &mut Ui, area: Rect) -> Option<Picked> {
     let mut chosen = None;
     ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
         ui.label(RichText::new("Add project").font(theme::bold(17.0)));
@@ -872,9 +865,13 @@ pub fn templates(ui: &mut Ui, area: Rect) -> Option<Draft> {
                 theme::QUIET,
             );
             if response.clicked() {
-                chosen = Some((template.draft)());
+                chosen = Some(Picked::Template((template.draft)()));
             }
             ui.add_space(4.0);
+        }
+        ui.add_space(8.0);
+        if ui.add(button("Cancel")).clicked() {
+            chosen = Some(Picked::Cancel);
         }
     });
     chosen

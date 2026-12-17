@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::anyhow;
 use eframe::egui::{
-    self, Align2, Color32, Frame, Id, Key, Margin, Pos2, Rect, RichText, ScrollArea, Sense, Stroke,
-    StrokeKind, TextEdit, Ui, UiBuilder, Vec2, ViewportBuilder, ViewportCommand,
+    self, Align2, Color32, Id, Key, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind,
+    TextEdit, Ui, UiBuilder, Vec2, ViewportBuilder, ViewportCommand,
 };
 use warren_core::config::{new_id, parse_project};
 use warren_core::exec::{Outcome, Report, StepReport};
@@ -627,14 +627,7 @@ impl App {
                 .id(Id::unique("search projects"))
                 .font(theme::regular(14.0))
                 .hint_text(RichText::new("Search projects").color(theme::HINT))
-                .frame(Frame::NONE.inner_margin(Margin::symmetric(10, 7))),
-        );
-        ui.painter().rect(
-            input,
-            4.0,
-            theme::white(12),
-            Stroke::new(1.0, theme::white(40)),
-            StrokeKind::Inside,
+                .frame(theme::field_frame()),
         );
         if mem::take(&mut self.wants_focus) {
             response.request_focus();
@@ -972,11 +965,15 @@ fn save_png(path: &std::path::Path, image: &egui::ColorImage) -> anyhow::Result<
 }
 
 fn paint_background(ui: &Ui) {
-    ui.painter().rect_filled(
-        ui.max_rect(),
-        0.0,
-        Color32::from_rgba_unmultiplied(32, 32, 32, 120),
-    );
+    // Snapshots have no blurred desktop behind them; an opaque fill shows
+    // the contrast the user gets.
+    let alpha = if std::env::var_os("WARREN_SNAPSHOTS").is_some() {
+        255
+    } else {
+        120
+    };
+    let fill = Color32::from_rgba_unmultiplied(32, 32, 32, alpha);
+    ui.painter().rect_filled(ui.max_rect(), 0.0, fill);
 }
 
 /// An error with its causes, on one line.
@@ -1044,10 +1041,13 @@ impl eframe::App for App {
             Page::Add => {
                 paint_background(ui);
                 let area = ui.max_rect().shrink2(Vec2::new(18.0, 16.0));
-                if let Some(draft) = editor::templates(ui, area) {
-                    self.go(&ctx, Page::Edit(Box::new(Editor::new(draft, false))));
-                } else if escape {
-                    self.go(&ctx, Page::List);
+                match editor::templates(ui, area) {
+                    Some(editor::Picked::Template(draft)) => {
+                        self.go(&ctx, Page::Edit(Box::new(Editor::new(draft, false))));
+                    }
+                    Some(editor::Picked::Cancel) => self.go(&ctx, Page::List),
+                    None if escape => self.go(&ctx, Page::List),
+                    None => {}
                 }
             }
             Page::Edit(editor) => {

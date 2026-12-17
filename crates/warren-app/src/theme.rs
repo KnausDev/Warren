@@ -55,7 +55,9 @@ pub fn apply(ctx: &egui::Context) {
         ] {
             widget.weak_bg_fill = fill;
             widget.bg_fill = fill;
-            widget.bg_stroke = Stroke::NONE;
+            // A faint outline, so radio buttons, checkboxes and buttons
+            // stay visible on the translucent background.
+            widget.bg_stroke = Stroke::new(1.0, white(70));
             widget.corner_radius = CornerRadius::same(4);
             widget.expansion = 0.0;
         }
@@ -88,6 +90,15 @@ fn fonts() -> FontDefinitions {
         }
     }
     fonts
+}
+
+/// The frame of a text field: a faint fill and outline.
+pub fn field_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(white(14))
+        .stroke(Stroke::new(1.0, white(56)))
+        .corner_radius(4)
+        .inner_margin(egui::Margin::symmetric(10, 7))
 }
 
 /// The window's handle, for Win32 calls.
