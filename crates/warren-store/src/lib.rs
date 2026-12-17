@@ -94,11 +94,18 @@ impl Store {
     /// silently hides a project.
     pub fn catalog(&self) -> Result<Catalog, StoreError> {
         let dir = &self.projects_dir;
-        let entries = fs::read_dir(dir).map_err(|source| StoreError::ProjectsDir {
-            path: dir.clone(),
-            source,
-        })?;
         let mut catalog = Catalog::new();
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            // No folder yet means no projects yet, not a problem.
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(catalog),
+            Err(source) => {
+                return Err(StoreError::ProjectsDir {
+                    path: dir.clone(),
+                    source,
+                });
+            }
+        };
         for entry in entries {
             let path = entry
                 .map_err(|source| StoreError::ProjectsDir {
@@ -315,6 +322,12 @@ mod tests {
             projects_dir: dir.join("projects"),
             state_file: dir.join("state").join("state.json"),
         }
+    }
+
+    #[test]
+    fn missing_projects_folder_means_no_projects() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        assert!(store(dir.path()).catalog().expect("catalog").is_empty());
     }
 
     #[test]
