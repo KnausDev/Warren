@@ -1,0 +1,20 @@
+[package]
+name = "warren-store"
+description = "Warren's files: project configs, the state file, and running a switch with them"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+warren-core = { path = "../warren-core" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

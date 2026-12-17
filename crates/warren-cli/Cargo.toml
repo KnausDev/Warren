@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 warren-core = { path = "../warren-core" }
+warren-store = { path = "../warren-store" }
 anyhow.workspace = true
 clap.workspace = true
 serde.workspace = true

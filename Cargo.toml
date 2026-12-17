@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/warren-core",
+    "crates/warren-store",
     "crates/warren-platform-windows",
     "crates/warren-cli",
     "crates/warren-spike",
