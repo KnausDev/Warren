@@ -748,12 +748,24 @@ fn row(
         Color32::WHITE,
     );
 
+    // The text stops before the buttons; what does not fit ends in "…"
+    // and the whole of it shows on hover.
+    let buttons_left = match (busy, desktop_here) {
+        (true, _) => rect.right() - 8.0,
+        (false, true) => rect.right() - 242.0,
+        (false, false) => rect.right() - 140.0,
+    };
     let text_left = rect.left() + 60.0;
-    painter.text(
-        Pos2::new(text_left, rect.center().y - 9.0),
-        Align2::LEFT_CENTER,
+    let name = one_line(
+        ui,
         &project.name,
         theme::bold(14.0),
+        theme::TEXT,
+        buttons_left - text_left,
+    );
+    painter.galley(
+        Pos2::new(text_left, rect.center().y - 9.0 - name.size().y / 2.0),
+        name,
         theme::TEXT,
     );
     let (dot, words) = if desktop_here {
@@ -762,13 +774,27 @@ fn row(
         status_words(project, state, status)
     };
     painter.circle_filled(Pos2::new(text_left + 4.0, rect.center().y + 11.0), 4.0, dot);
-    painter.text(
-        Pos2::new(text_left + 14.0, rect.center().y + 11.0),
-        Align2::LEFT_CENTER,
-        words,
+    let status_line = one_line(
+        ui,
+        &words,
         theme::regular(12.5),
         theme::QUIET,
+        buttons_left - text_left - 14.0,
     );
+    let cut = status_line.elided;
+    painter.galley(
+        Pos2::new(
+            text_left + 14.0,
+            rect.center().y + 11.0 - status_line.size().y / 2.0,
+        ),
+        status_line,
+        theme::QUIET,
+    );
+    let response = if cut {
+        response.on_hover_text(words)
+    } else {
+        response
+    };
 
     let mut action = None;
     let open = status != ProjectStatus::Stopped;
@@ -824,6 +850,19 @@ fn row(
         action = Some(Action::Run(project.id.clone(), Mode::Switch));
     }
     action
+}
+
+/// One line of text, cut to `width` with "…" at the end.
+fn one_line(
+    ui: &Ui,
+    text: &str,
+    font: egui::FontId,
+    color: Color32,
+    width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
+    ui.fonts_mut(|fonts| fonts.layout_job(job))
 }
 
 fn status_words(project: &Project, state: &State, status: ProjectStatus) -> (Color32, String) {

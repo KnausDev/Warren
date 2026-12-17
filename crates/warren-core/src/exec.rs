@@ -149,6 +149,11 @@ fn run_step<P: Platform>(
                 Some(desktop) => match platform.remove_desktop(&desktop) {
                     Ok(()) => {
                         record.desktop = None;
+                        // A stopped project starts over: old failures and
+                        // windows the user closed are no longer news.
+                        record
+                            .actions
+                            .retain(|_, a| matches!(a, ActionState::Applied { .. }));
                         Outcome::Done
                     }
                     Err(err) => Outcome::Failed(error_text(&err)),
