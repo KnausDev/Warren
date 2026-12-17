@@ -12,6 +12,8 @@ mod app;
 #[cfg(windows)]
 mod editor;
 #[cfg(windows)]
+mod flyout;
+#[cfg(windows)]
 mod system;
 #[cfg(windows)]
 mod theme;
