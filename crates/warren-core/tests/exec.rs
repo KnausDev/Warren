@@ -139,14 +139,16 @@ fn switching_back_and_forth_keeps_and_closes_the_right_things() {
     assert!(work.applied(ActionIndex(0)).is_some());
     assert!(work.applied(ActionIndex(1)).is_none());
 
-    // Back to work: it is still open, so Warren only goes to its desktop.
+    // Back to work: the editor is still open and stays as it is; the
+    // website that closed on leaving opens again, on the same desktop.
     fake.calls.clear();
     switch("work", &mut state, &mut fake);
     assert_eq!(
         fake.calls,
         vec![
             "undo app game (Leaving)".to_owned(),
-            "go desk-Work".to_owned()
+            "go desk-Work".to_owned(),
+            "apply website https://example.dev on Some(\"desk-Work\")".to_owned(),
         ]
     );
 }

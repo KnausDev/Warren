@@ -28,3 +28,7 @@ unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 unwrap_used = "deny"
+
+# winvd prints COM retry notes to stdout in debug builds.
+[profile.dev.package.winvd]
+debug-assertions = false

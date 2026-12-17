@@ -124,64 +124,67 @@ pub fn plan_switch(
         }
     }
 
-    let already_open = state.project(target).is_some_and(|p| p.is_open());
-    if !already_open {
-        if project.own_desktop {
-            steps.push(Step::EnsureDesktop {
-                project: target.clone(),
-            });
-            steps.push(Step::GoToDesktop {
-                project: target.clone(),
-            });
-        }
-        for (index, action) in project.indexed_actions() {
-            let mut blocked = false;
-            for &port in &action.ports {
-                let Some(listener) = world.listener(&action.host, port) else {
-                    continue;
-                };
-                match state.owner_of(listener) {
-                    Some((owner, _)) if owner == target => {}
-                    Some((owner, owner_action)) => {
-                        let key = (owner.clone(), owner_action);
-                        if !undone.contains(&key) {
-                            steps.push(Step::Undo {
-                                project: owner.clone(),
-                                action: owner_action,
-                                reason: UndoReason::PortNeeded {
-                                    port,
-                                    by: target.clone(),
-                                },
-                            });
-                            undone.insert(key);
-                        }
-                    }
-                    None => {
-                        steps.push(Step::Blocked {
-                            project: target.clone(),
-                            action: index,
-                            blocker: Blocker::PortTaken {
-                                host: action.host.clone(),
-                                port,
-                                process_name: listener.process_name.clone(),
-                                pid: listener.process.pid,
-                            },
-                        });
-                        blocked = true;
-                    }
-                }
-            }
-            if !blocked {
-                steps.push(Step::Apply {
-                    project: target.clone(),
-                    action: index,
-                });
-            }
-        }
-    } else if project.own_desktop {
+    // Opening a project means: everything in it is open. Actions that are
+    // still applied stay as they are; the rest (undone when leaving, closed
+    // by the user, failed last time) are opened again.
+    if project.own_desktop {
+        steps.push(Step::EnsureDesktop {
+            project: target.clone(),
+        });
         steps.push(Step::GoToDesktop {
             project: target.clone(),
         });
+    }
+    for (index, action) in project.indexed_actions() {
+        if state
+            .project(target)
+            .and_then(|p| p.applied(index))
+            .is_some()
+        {
+            continue;
+        }
+        let mut blocked = false;
+        for &port in &action.ports {
+            let Some(listener) = world.listener(&action.host, port) else {
+                continue;
+            };
+            match state.owner_of(listener) {
+                Some((owner, _)) if owner == target => {}
+                Some((owner, owner_action)) => {
+                    let key = (owner.clone(), owner_action);
+                    if !undone.contains(&key) {
+                        steps.push(Step::Undo {
+                            project: owner.clone(),
+                            action: owner_action,
+                            reason: UndoReason::PortNeeded {
+                                port,
+                                by: target.clone(),
+                            },
+                        });
+                        undone.insert(key);
+                    }
+                }
+                None => {
+                    steps.push(Step::Blocked {
+                        project: target.clone(),
+                        action: index,
+                        blocker: Blocker::PortTaken {
+                            host: action.host.clone(),
+                            port,
+                            process_name: listener.process_name.clone(),
+                            pid: listener.process.pid,
+                        },
+                    });
+                    blocked = true;
+                }
+            }
+        }
+        if !blocked {
+            steps.push(Step::Apply {
+                project: target.clone(),
+                action: index,
+            });
+        }
     }
 
     steps.push(Step::SetCurrent {
