@@ -1,0 +1,15 @@
+name = "Gaming"
+color = "#15803d"
+
+[[actions]]
+kind = "app"
+program = "steam"
+
+[[actions]]
+kind = "steam_game"
+app_id = 480   # Spacewar, Steam's test app
+
+[[actions]]
+kind = "website"
+url = "https://music.example.com"
+when_leaving = "close"

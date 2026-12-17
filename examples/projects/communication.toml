@@ -1,0 +1,10 @@
+name = "Communication"
+color = "#0f766e"
+
+[[actions]]
+kind = "app"
+program = "discord"
+
+[[actions]]
+kind = "app"
+program = "thunderbird"

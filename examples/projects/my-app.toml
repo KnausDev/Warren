@@ -1,0 +1,24 @@
+# A web app whose containers run on another computer ("devbox" in ~/.ssh/config).
+name = "My App"
+color = "#c2410c"
+
+[[actions]]
+kind = "compose"
+dir = "~/src/my-app"
+on = "devbox"
+ports = [5432, 8000]
+when_leaving = "stop"
+
+[[actions]]
+kind = "app"
+program = "zed"
+args = ["ssh://devbox/~/src/my-app"]
+
+[[actions]]
+kind = "website"
+url = "https://my-app.example.dev"
+
+[[actions]]
+kind = "app"
+program = "wt"
+when_leaving = "close"

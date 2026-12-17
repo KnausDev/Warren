@@ -1,0 +1,85 @@
+# Warren
+
+Warren switches your whole PC between projects. A project is a set of things
+to open: apps, websites, a Steam game, a folder, Docker containers on another
+computer. Each project gets its own Windows virtual desktop. When you switch,
+Warren closes or stops what you told it to, opens the next project and takes
+you to its desktop.
+
+It is meant for everyone, not only developers. "Gaming" can be Steam, a game
+and a music website. "Communication" can be chat and mail on a desktop of
+their own. Commands, containers and ports are there for developers, under
+advanced options.
+
+> Status: early development. The core (project model, config, switch
+> planner) works and is tested. The Windows tray app, virtual desktops and the
+> Command Palette extension are next.
+
+## Principles
+
+- **Warren only undoes what it started.** It records every process,
+  container and window it opens. A program it did not start is never closed
+  or killed, even when it holds a port a project needs; Warren asks instead.
+- **Every action knows how to undo itself.** No up and down scripts to write:
+  per action you choose what happens when you leave (keep, close, stop).
+- **Nothing leaves your PC.** No telemetry, no accounts. Other computers are
+  reached over SSH with your own `~/.ssh/config`.
+
+## Projects
+
+One TOML file per project. See [`examples/projects`](examples/projects).
+
+```toml
+name = "My App"
+
+[[actions]]
+kind = "compose"            # Docker Compose containers
+dir = "~/src/my-app"
+on = "devbox"               # a host from ~/.ssh/config
+ports = [5432, 8000]
+when_leaving = "stop"
+
+[[actions]]
+kind = "app"
+program = "zed"
+args = ["ssh://devbox/~/src/my-app"]
+
+[[actions]]
+kind = "website"
+url = "https://my-app.example.dev"
+```
+
+| kind | fields | when_leaving |
+|---|---|---|
+| `app` | `program`, `args` | `keep`, `close` |
+| `website` | `url` | `keep`, `close` |
+| `steam_game` | `app_id` | `keep`, `close` |
+| `open` | `path` | `keep`, `close` |
+| `tunnel` | `tunnel` (a Burrow SSH tunnel) | `keep`, `stop` |
+| `compose` | `dir` | `keep`, `stop`, `remove` |
+| `command` | `run` | `keep`, `stop` |
+
+Every action also takes `ports`, `shutdown` (`graceful` or `force`),
+`start_command` and `stop_command`. `compose` and `command` take `on`.
+
+## Try the planner
+
+```sh
+cargo run -p warren-cli -- --projects examples/projects validate
+cargo run -p warren-cli -- --projects examples/projects switch my-app --world examples/world-port-taken.json
+```
+
+The second command shows what a switch would do when another program holds
+port 5432: the containers are skipped, nothing is stopped, and the rest of the
+project opens.
+
+## Layout
+
+| crate | what |
+|---|---|
+| `warren-core` | project model, config, state, switch planner. No OS calls. |
+| `warren-cli` | the `warren` command |
+
+## License
+
+MIT

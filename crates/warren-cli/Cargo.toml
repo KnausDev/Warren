@@ -1,0 +1,22 @@
+[package]
+name = "warren-cli"
+description = "Command line client for Warren"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "warren"
+path = "src/main.rs"
+
+[dependencies]
+warren-core = { path = "../warren-core" }
+anyhow.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
