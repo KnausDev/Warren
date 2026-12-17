@@ -33,7 +33,6 @@ enum Outcome {
 pub fn run() {
     let mut checks = Vec::new();
     let build = windows_build();
-    println!("Windows build: {build}\n");
 
     let original = match winvd::get_current_desktop() {
         Ok(desktop) => desktop,
@@ -42,6 +41,19 @@ pub fn run() {
             return;
         }
     };
+
+    // 0. Open windows of other programs on the current desktop, so there is
+    //    something to move even when nothing is open: an Edge window and an
+    //    Explorer window. Discord and Steam are only checked if already open.
+    let edge_before = windows_of("msedge.exe");
+    let _ = Command::new("cmd")
+        .args(["/C", "start", "", "msedge", "--new-window", "about:blank"])
+        .spawn();
+    let own_edge = wait_for_new_window("msedge.exe", &edge_before);
+    let explorer_before = windows_of("explorer.exe");
+    let _ = Command::new("explorer.exe").arg(".").spawn();
+    let own_explorer = wait_for_new_window("explorer.exe", &explorer_before);
+    sleep(Duration::from_millis(500));
 
     // 1. Create, name and switch to a desktop.
     let test_desktop = match create_test_desktop() {
@@ -79,14 +91,39 @@ pub fn run() {
         }
     };
 
-    // 3. Windows of other, already running programs can be moved here and back.
+    // 3. Windows of other programs, opened on the original desktop, can be
+    //    moved here and back.
+    checks.push(match own_edge {
+        Some(hwnd) => move_and_back("move Edge window here and back", hwnd, test_desktop),
+        None => fail(
+            "move Edge window here and back",
+            "could not open an Edge window",
+        ),
+    });
+    checks.push(match own_explorer {
+        Some(hwnd) => move_and_back("move Explorer window here and back", hwnd, test_desktop),
+        None => fail(
+            "move Explorer window here and back",
+            "could not open an Explorer window",
+        ),
+    });
     for (label, exe) in [
-        ("move Edge window here and back", "msedge.exe"),
         ("move Discord window here and back", "discord.exe"),
         ("move Steam window here and back", "steamwebhelper.exe"),
-        ("move Explorer window here and back", "explorer.exe"),
     ] {
-        checks.push(move_and_back(label, exe, test_desktop));
+        checks.push(match windows_of(exe).into_iter().next() {
+            Some(hwnd) => move_and_back(label, hwnd, test_desktop),
+            None if process_running(exe) => fail(
+                label,
+                format!(
+                    "{exe} runs, but has no window (minimized to tray?): open it and run again"
+                ),
+            ),
+            None => Check {
+                name: label,
+                outcome: Outcome::Skipped(format!("{exe} is not running")),
+            },
+        });
     }
 
     // 4. A new browser window opens on the current desktop, not as a tab elsewhere.
@@ -137,7 +174,11 @@ pub fn run() {
         });
     }
 
-    // 6. Go back and remove the test desktop.
+    // 6. Close the Edge and Explorer windows the spike opened, go back and
+    //    remove the test desktop.
+    for hwnd in [own_edge, own_explorer].into_iter().flatten() {
+        close_window(hwnd);
+    }
     let back = winvd::switch_desktop(original)
         .and_then(|()| winvd::remove_desktop(test_desktop, original));
     checks.push(match back {
@@ -157,13 +198,7 @@ fn create_test_desktop() -> Result<Desktop, String> {
     Ok(desktop)
 }
 
-fn move_and_back(label: &'static str, exe: &str, target: Desktop) -> Check {
-    let Some(hwnd) = windows_of(exe).into_iter().next() else {
-        return Check {
-            name: label,
-            outcome: Outcome::Skipped(format!("{exe} has no window open")),
-        };
-    };
+fn move_and_back(label: &'static str, hwnd: HWND, target: Desktop) -> Check {
     let home = match winvd::get_desktop_by_window(hwnd) {
         Ok(desktop) => desktop,
         Err(err) => return fail(label, format!("cannot read its desktop: {err:?}")),
@@ -285,6 +320,18 @@ fn close_window(hwnd: HWND) {
 fn is_window(hwnd: HWND) -> bool {
     // SAFETY: plain query on a window handle.
     unsafe { IsWindow(hwnd).as_bool() }
+}
+
+fn process_running(exe: &str) -> bool {
+    Command::new("tasklist")
+        .args(["/NH", "/FI", &format!("IMAGENAME eq {exe}")])
+        .output()
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .to_ascii_lowercase()
+                .contains(&exe.to_ascii_lowercase())
+        })
+        .unwrap_or(false)
 }
 
 fn windows_build() -> String {
