@@ -4,13 +4,13 @@
 //! - the state file, Warren's record of what it opened;
 //! - [`run`], which loads both, plans, executes and saves after every step.
 
-use std::fs;
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use warren_core::config::{ConfigError, parse_project};
+use warren_core::config::{ConfigError, RawProject, parse_project};
 use warren_core::exec::{self, Platform, Report, StepReport};
-use warren_core::model::ProjectId;
+use warren_core::model::{Project, ProjectId};
 use warren_core::plan::{Catalog, Plan, PlanError, plan_stop, plan_switch};
 use warren_core::state::State;
 
@@ -57,9 +57,16 @@ pub enum StoreError {
     },
     #[error(transparent)]
     Plan(#[from] PlanError),
+    #[error("cannot write the project file")]
+    Serialize(#[source] toml::ser::Error),
     #[error("cannot check which ports are in use")]
     Snapshot(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
+
+/// Held while Warren reads and changes the state file, so the tray app and
+/// the command line never run a switch at the same time. Released on drop.
+#[derive(Debug)]
+pub struct StateLock(#[allow(dead_code)] File);
 
 /// Switch to a project, or stop one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,13 +158,99 @@ impl Store {
         fs::rename(&tmp, path).map_err(|e| write(path, e))
     }
 
-    /// Loads the state and notices what the user closed by hand.
+    fn lock_file(&self) -> Result<File, StoreError> {
+        let path = self.state_file.with_extension("lock");
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            fs::create_dir_all(dir).map_err(|source| StoreError::Write {
+                path: dir.to_owned(),
+                source,
+            })?;
+        }
+        OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(|source| StoreError::Write { path, source })
+    }
+
+    /// Waits until no other Warren works on the state.
+    pub fn lock(&self) -> Result<StateLock, StoreError> {
+        let file = self.lock_file()?;
+        file.lock().map_err(|source| StoreError::Write {
+            path: self.state_file.with_extension("lock"),
+            source,
+        })?;
+        Ok(StateLock(file))
+    }
+
+    /// The lock, or `None` if another Warren holds it right now.
+    pub fn try_lock(&self) -> Result<Option<StateLock>, StoreError> {
+        let file = self.lock_file()?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(StateLock(file))),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(source)) => Err(StoreError::Write {
+                path: self.state_file.with_extension("lock"),
+                source,
+            }),
+        }
+    }
+
+    /// Loads the state and notices what the user closed by hand. While
+    /// another Warren is switching, the state is only read.
     pub fn refreshed_state<P: Platform>(&self, platform: &mut P) -> Result<State, StoreError> {
+        let Some(_lock) = self.try_lock()? else {
+            return self.state();
+        };
         let mut state = self.state()?;
         if exec::reconcile(&mut state, platform) {
             self.save_state(&state)?;
         }
         Ok(state)
+    }
+
+    /// Path of a project's config file.
+    pub fn project_file(&self, id: &ProjectId) -> PathBuf {
+        self.projects_dir.join(format!("{id}.toml"))
+    }
+
+    /// Validates and saves a project. Returns it as Warren will read it.
+    pub fn save_project(&self, id: &ProjectId, raw: &RawProject) -> Result<Project, StoreError> {
+        let path = self.project_file(id);
+        let text = raw.to_toml().map_err(StoreError::Serialize)?;
+        let project = parse_project(id.as_str(), &text).map_err(|source| StoreError::Config {
+            path: path.clone(),
+            source,
+        })?;
+        let write = |path: &Path, source| StoreError::Write {
+            path: path.to_owned(),
+            source,
+        };
+        fs::create_dir_all(&self.projects_dir).map_err(|e| write(&self.projects_dir, e))?;
+        let tmp = path.with_extension("toml.tmp");
+        fs::write(&tmp, text).map_err(|e| write(&tmp, e))?;
+        fs::rename(&tmp, &path).map_err(|e| write(&path, e))?;
+        Ok(project)
+    }
+
+    /// Moves a project's file into `projects/deleted/`, so a mistake can be
+    /// undone by moving it back.
+    pub fn delete_project(&self, id: &ProjectId) -> Result<(), StoreError> {
+        let from = self.project_file(id);
+        let bin = self.projects_dir.join("deleted");
+        let write = |path: &Path, source| StoreError::Write {
+            path: path.to_owned(),
+            source,
+        };
+        fs::create_dir_all(&bin).map_err(|e| write(&bin, e))?;
+        let mut to = bin.join(format!("{id}.toml"));
+        let mut n = 2;
+        while to.exists() {
+            to = bin.join(format!("{id}-{n}.toml"));
+            n += 1;
+        }
+        fs::rename(&from, &to).map_err(|e| write(&from, e))
     }
 
     /// The plan for `mode` on `target`, with a fresh port snapshot.
@@ -192,8 +285,12 @@ impl Store {
         mode: Mode,
         mut on_step: impl FnMut(&StepReport),
     ) -> Result<Report, StoreError> {
+        let _lock = self.lock()?;
         let catalog = self.catalog()?;
-        let mut state = self.refreshed_state(platform)?;
+        let mut state = self.state()?;
+        if exec::reconcile(&mut state, platform) {
+            self.save_state(&state)?;
+        }
         let plan = self.plan(platform, &catalog, &state, target, mode)?;
         let mut save_error = None;
         let report = exec::execute(&plan, &catalog, &mut state, platform, |step, state| {
@@ -254,5 +351,49 @@ mod tests {
         fs::write(store.projects_dir.join("broken.toml"), "name = 3").expect("write");
         let err = store.catalog().expect_err("broken file");
         assert!(err.to_string().contains("broken.toml"), "{err}");
+    }
+
+    #[test]
+    fn only_one_warren_holds_the_lock() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = store(dir.path());
+        let held = store.lock().expect("lock");
+        assert!(store.try_lock().expect("try").is_none());
+        drop(held);
+        assert!(store.try_lock().expect("try").is_some());
+    }
+
+    #[test]
+    fn saved_projects_load_and_deleted_ones_are_kept_aside() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = store(dir.path());
+        let id = ProjectId::new("notes").expect("id");
+        let mut raw = RawProject {
+            name: "Notes".into(),
+            ..RawProject::default()
+        };
+        raw.actions.push(warren_core::config::RawAction {
+            url: Some("https://example.dev".into()),
+            ..warren_core::config::RawAction::empty(warren_core::config::RawKind::Website)
+        });
+        let saved = store.save_project(&id, &raw).expect("save");
+        assert_eq!(store.catalog().expect("catalog").get(&id), Some(&saved));
+
+        raw.name = String::new();
+        assert!(
+            store.save_project(&id, &raw).is_err(),
+            "invalid project is refused"
+        );
+        assert_eq!(store.catalog().expect("catalog").get(&id), Some(&saved));
+
+        store.delete_project(&id).expect("delete");
+        assert!(store.catalog().expect("catalog").is_empty());
+        assert!(
+            store
+                .projects_dir
+                .join("deleted")
+                .join("notes.toml")
+                .exists()
+        );
     }
 }
