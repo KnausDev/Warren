@@ -617,6 +617,15 @@ impl App {
         if self.job.as_ref().is_some_and(Job::running) {
             return;
         }
+        // A project written a moment ago (e.g. by an AI assistant that
+        // switches to it right away) may be newer than the last reload.
+        if self
+            .catalog
+            .as_ref()
+            .is_ok_and(|c| c.get(&project).is_none())
+        {
+            self.catalog = self.store.catalog().map_err(|e| describe(&e));
+        }
         let name = self.project_name(&project);
         let project_id = project.clone();
         let (sender, inbox) = mpsc::channel();
