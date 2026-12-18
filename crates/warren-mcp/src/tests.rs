@@ -202,3 +202,33 @@ fn prompts_become_commands() {
     .unwrap_or_default();
     assert_eq!(reply["error"]["code"], -32602);
 }
+
+#[test]
+fn a_broken_file_does_not_hide_the_others() -> io::Result<()> {
+    let dir = temp("broken");
+    let store = store(&dir);
+    fs::create_dir_all(&store.projects_dir)?;
+    fs::write(store.projects_dir.join("broken.toml"), "name = 3")?;
+    fs::write(store.projects_dir.join("fine.toml"), "name = \"Fine\"")?;
+
+    let (text, failed) = tool(&store, "list_projects", json!({}));
+    assert!(!failed, "{text}");
+    assert!(text.contains("Fine") && text.contains("problem"), "{text}");
+
+    // The assistant can repair it, and create others meanwhile.
+    let (text, failed) = tool(
+        &store,
+        "save_project",
+        json!({ "id": "broken", "project": { "name": "Repaired" } }),
+    );
+    assert!(!failed && text.contains("\"created\": false"), "{text}");
+    let (_, failed) = tool(
+        &store,
+        "save_project",
+        json!({ "project": { "name": "Fine" } }),
+    );
+    assert!(!failed);
+    assert!(store.projects_dir.join("fine-2.toml").exists());
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}

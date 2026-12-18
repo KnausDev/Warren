@@ -601,12 +601,25 @@ impl App {
     fn poll_job(&mut self) {
         let Some(job) = &mut self.job else { return };
         let mut finished = false;
-        while let Ok(progress) = job.inbox.try_recv() {
-            match progress {
-                Progress::Step(step) => job.steps.push(step),
-                Progress::Finished(result) => {
+        loop {
+            match job.inbox.try_recv() {
+                Ok(Progress::Step(step)) => job.steps.push(step),
+                Ok(Progress::Finished(result)) => {
                     job.result = Some(result.map(|_| ()));
                     finished = true;
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                // The worker ended without a result: it crashed. Without
+                // this, Warren would count as busy for ever and ignore
+                // every later switch.
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    if job.result.is_none() {
+                        job.result = Some(Err(
+                            "Warren stopped working on this unexpectedly. Try again.".to_owned(),
+                        ));
+                        finished = true;
+                    }
+                    break;
                 }
             }
         }
@@ -653,7 +666,7 @@ impl App {
             .job
             .as_ref()
             .filter(|j| j.running())
-            .map(|j| j.project.clone());
+            .map(|j| j.target.to_string());
         server.publish(warren_ipc::Snapshot { projects, busy });
     }
 

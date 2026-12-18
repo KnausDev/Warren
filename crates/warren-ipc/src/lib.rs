@@ -45,7 +45,7 @@ pub enum Command {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub projects: Vec<ProjectInfo>,
-    /// The project Warren is opening or stopping right now.
+    /// The id of the project Warren is opening or stopping right now.
     pub busy: Option<String>,
 }
 

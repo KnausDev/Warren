@@ -53,11 +53,9 @@ fn info(project: &warren_ipc::ProjectInfo) -> Value {
 
 /// Asks the app to switch to or stop `project`, and waits until it is done.
 pub fn run(store: &Store, project: &str, stop: bool) -> Result<Value, String> {
-    let known = store
-        .catalog()
-        .map_err(|e| e.to_string())?
-        .keys()
-        .any(|id| id.as_str() == project);
+    // Only this file: a broken other project must not block switching.
+    let known = warren_core::model::ProjectId::new(project)
+        .is_ok_and(|id| store.project_file(&id).is_file());
     if !known {
         return Err(format!("there is no project `{project}`"));
     }
@@ -66,8 +64,16 @@ pub fn run(store: &Store, project: &str, stop: bool) -> Result<Value, String> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => start_app()?,
         Err(e) => return Err(format!("Warren does not answer: {e}")),
     };
-    // The first report is the state before the command.
-    let _ = reports.recv_timeout(START_TIMEOUT);
+    // The first report is the state before the command. While Warren works
+    // on something else it would ignore the command.
+    let before = reports
+        .recv_timeout(START_TIMEOUT)
+        .map_err(|_| "Warren does not answer".to_owned())?;
+    if let Some(other) = before.busy {
+        return Err(format!(
+            "Warren is busy with `{other}` right now. Try again when it is done."
+        ));
+    }
     let command = if stop {
         Command::Stop {
             project: project.to_owned(),
@@ -85,7 +91,7 @@ pub fn run(store: &Store, project: &str, stop: bool) -> Result<Value, String> {
     while started.elapsed() < JOB_TIMEOUT {
         match reports.recv_timeout(Duration::from_millis(500)) {
             Ok(snapshot) => {
-                let busy = snapshot.busy.is_some();
+                let busy = snapshot.busy.as_deref() == Some(project);
                 seen_busy |= busy;
                 let done = !busy && seen_busy;
                 last = Some(snapshot);
@@ -103,7 +109,7 @@ pub fn run(store: &Store, project: &str, stop: bool) -> Result<Value, String> {
         }
     }
     let snapshot = last.or_else(status).unwrap_or_default();
-    let still_working = snapshot.busy.is_some();
+    let still_working = snapshot.busy.as_deref() == Some(project);
     let project = snapshot.projects.iter().find(|p| p.id == project);
     Ok(json!({
         "done": !still_working,
