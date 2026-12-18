@@ -201,7 +201,7 @@ struct Snapshots {
     pending: Arc<AtomicBool>,
 }
 
-const SNAPSHOT_STEPS: [&str; 13] = [
+const SNAPSHOT_STEPS: [&str; 22] = [
     "list",
     "demo",
     "demo-away",
@@ -215,6 +215,16 @@ const SNAPSHOT_STEPS: [&str; 13] = [
     "template-web-dev",
     "template-tunnel",
     "template-program",
+    // A switch from Gaming to My App, frame by frame, for the website.
+    "demo-pick",
+    "demo-switch-1",
+    "demo-switch-2",
+    "demo-switch-3",
+    "demo-switch-4",
+    "demo-switch-5",
+    "demo-switch-6",
+    "demo-switched",
+    "demo-today",
 ];
 
 pub fn run() -> anyhow::Result<()> {
@@ -943,11 +953,12 @@ impl App {
 
     /// The project the user is in, or the search results while typing.
     fn body(&mut self, ui: &mut Ui, area: Rect) -> Option<Action> {
-        if self.snapshots.is_none()
-            && self
-                .today
-                .as_ref()
-                .is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(30))
+        if self.snapshots.is_some() {
+            self.today = Some((Instant::now(), demo_today()));
+        } else if self
+            .today
+            .as_ref()
+            .is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(30))
         {
             self.today = Some((Instant::now(), time_page::today()));
         }
@@ -1181,6 +1192,7 @@ fn demo(name: &str) -> Demo {
     let applied = || ActionState::Applied {
         resources: Vec::new(),
     };
+    let clean = name.starts_with("demo-switch") || name == "demo-today" || name == "demo-pick";
     if let Some(my_app) = id("my-app") {
         let record = state.projects.entry(my_app.clone()).or_default();
         record.desktop = Some("demo-1".to_owned());
@@ -1195,6 +1207,10 @@ fn demo(name: &str) -> Demo {
         record
             .actions
             .insert(ActionIndex(3), ActionState::ClosedByUser);
+        if clean {
+            record.actions.insert(ActionIndex(2), applied());
+            record.actions.insert(ActionIndex(3), applied());
+        }
         state.current = Some(my_app);
     }
     if let Some(communication) = id("communication") {
@@ -1221,18 +1237,48 @@ fn demo(name: &str) -> Demo {
         },
         state,
         job: demo_job(name),
-        query: if name == "demo-search" {
-            "a".to_owned()
-        } else {
-            String::new()
+        query: match name {
+            "demo-search" => "a".to_owned(),
+            "demo-pick" => "my".to_owned(),
+            _ => String::new(),
         },
     }
+}
+
+/// Made-up time for today, for snapshots.
+fn demo_today() -> Vec<warren_core::time::ProjectTime> {
+    use warren_core::time::{AppTime, ProjectTime};
+    let app = |app: &str, minutes: u64| AppTime {
+        app: app.to_owned(),
+        seconds: minutes * 60,
+    };
+    let project = |project: &str, apps: Vec<AppTime>| ProjectTime {
+        project: project.to_owned(),
+        seconds: apps.iter().map(|a| a.seconds).sum(),
+        apps,
+    };
+    vec![
+        project(
+            "my-app",
+            vec![
+                app("Zed", 154),
+                app("Zen Browser", 47),
+                app("Windows Terminal", 31),
+            ],
+        ),
+        project("communication", vec![app("Slack", 38), app("Outlook", 22)]),
+        project("", vec![app("File Explorer", 12)]),
+    ]
 }
 
 /// A made-up switch from Gaming to My App, running or finished with a problem.
 fn demo_job(name: &str) -> Option<Job> {
     use warren_core::plan::{Step, UndoReason};
-    let running = name == "demo-switching";
+    // `demo-switch-N`: the first N steps of a switch that goes well.
+    let partial: Option<usize> = name
+        .strip_prefix("demo-switch-")
+        .and_then(|n| n.parse().ok());
+    let running = name == "demo-switching" || partial.is_some();
     if !running && name != "demo-problem" {
         return None;
     }
@@ -1261,6 +1307,11 @@ fn demo_job(name: &str) -> Option<Job> {
         done(apply(0)),
         done(apply(1)),
     ];
+    if let Some(n) = partial {
+        steps.push(done(apply(2)));
+        steps.push(done(apply(3)));
+        steps.truncate(n);
+    }
     if !running {
         steps.push(StepReport {
             step: apply(2),
