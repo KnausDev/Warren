@@ -108,3 +108,17 @@ fn url_health(host: &Host, url: &str) -> Health {
         Err(_) => Health::Down(format!("{url} does not answer")),
     }
 }
+
+/// Connects to `host` over SSH and says what it found, or why it failed.
+pub fn check_host(host: &Host) -> Result<String, String> {
+    match run::shell(
+        host,
+        &parse::host_check_script(),
+        None,
+        "connecting",
+        CHECK_TIMEOUT,
+    ) {
+        Ok(output) => parse::host_check_words(&output.stdout),
+        Err(err) => Err(err.to_string()),
+    }
+}
