@@ -145,6 +145,8 @@ struct App {
     hotkey_problem: Option<String>,
     /// The global hotkey, while it is registered.
     hotkey: Option<crate::hotkey::Listener>,
+    /// The project hotkeys `hotkey` registered, to notice changes.
+    project_keys: Vec<(ProjectId, String)>,
     /// The main window.
     main: window::MainWindow,
     /// Where the flyout was asked to open; `None` means next to the tray.
@@ -270,6 +272,7 @@ impl App {
             warning: None,
             hotkey_problem: None,
             hotkey: None,
+            project_keys: Vec::new(),
             main: window::MainWindow::default(),
             around: None,
             on_desktop_of: None,
@@ -643,7 +646,12 @@ impl App {
             Request::ToggleAtPointer => self.show(ctx, system::pointer()),
             Request::OpenWindow => self.open_window(ctx),
             Request::Run(project, mode) => self.start(project, mode),
-            Request::ProjectsChanged => self.reload(),
+            Request::ProjectsChanged => {
+                self.reload();
+                if self.snapshots.is_none() {
+                    self.check_project_keys();
+                }
+            }
             Request::Quit => {
                 self.quitting = true;
                 ctx.send_viewport_cmd(ViewportCommand::Close);

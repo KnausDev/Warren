@@ -1,10 +1,11 @@
-//! The global hotkey: opens the project picker from any app.
+//! Hotkeys: the global one opens the project picker from any app, and a
+//! project's own hotkey goes straight to that project.
 
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use warren_store::{Hotkey, Key, Settings};
+use warren_store::{Hotkey, Key};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -17,7 +18,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::app::{Request, Requests};
 
-/// A registered hotkey. Dropping it frees the keys.
+/// One key to register and what pressing it asks for.
+pub struct Binding {
+    pub hotkey: Hotkey,
+    pub request: Request,
+    /// Said when another app already has the key.
+    pub taken: String,
+}
+
+/// Registered hotkeys. Dropping it frees the keys.
 pub struct Listener {
     thread: u32,
 }
@@ -29,56 +38,92 @@ impl Drop for Listener {
     }
 }
 
-/// Registers the hotkey from the settings. `Ok(None)` when the settings
-/// turn it off; `Err` says in words why it does not work.
-pub fn listen(settings: &Settings, requests: Requests) -> Result<Option<Listener>, String> {
-    let text = settings.hotkey_text();
-    let hotkey = match settings.hotkey() {
-        None => return Ok(None),
-        Some(Err(problem)) => return Err(format!("The hotkey does not work: {problem}.")),
-        Some(Ok(hotkey)) => hotkey,
-    };
+/// Registers the keys. Returns the listener (None when no key could be
+/// registered) and, in words, every key that does not work.
+pub fn listen(bindings: Vec<Binding>, requests: Requests) -> (Option<Listener>, Vec<String>) {
+    if bindings.is_empty() {
+        return (None, Vec::new());
+    }
+    let (keys, rest): (Vec<_>, Vec<_>) = bindings
+        .into_iter()
+        .map(|b| (b.hotkey, (b.request, b.taken)))
+        .unzip();
+    let (actions, taken): (Vec<_>, Vec<_>) = rest.into_iter().unzip();
     let (sender, started) = mpsc::channel();
-    thread::Builder::new()
+    let spawned = thread::Builder::new()
         .name("hotkey".into())
-        .spawn(move || run(hotkey, &sender, &requests))
-        .map_err(|e| format!("No hotkey: {e}"))?;
+        .spawn(move || run(&keys, &actions, &sender, &requests));
+    if let Err(e) = spawned {
+        return (None, vec![format!("No hotkeys: {e}.")]);
+    }
     match started.recv_timeout(Duration::from_secs(2)) {
-        Ok(Some(thread)) => Ok(Some(Listener { thread })),
-        Ok(None) => Err(format!(
-            "{text} is taken by another app, so it does not open Warren. Pick another in Settings."
-        )),
-        Err(_) => Err("The hotkey did not start.".to_owned()),
+        Ok((thread, failed)) => {
+            let problems = failed
+                .iter()
+                .filter_map(|&i| taken.get(i).cloned())
+                .collect();
+            (thread.map(|thread| Listener { thread }), problems)
+        }
+        Err(_) => (None, vec!["The hotkeys did not start.".to_owned()]),
     }
 }
 
-/// Registers the keys and sends back this thread's id (None when the keys
-/// are taken), then turns presses into requests until told to quit.
-fn run(hotkey: Hotkey, started: &mpsc::Sender<Option<u32>>, requests: &Requests) {
-    let (modifiers, key) = win32(hotkey);
+/// Registers the keys and sends back this thread's id (None when no key
+/// could be registered) with the keys that are taken, then turns presses
+/// into requests until told to quit.
+fn run(
+    keys: &[Hotkey],
+    actions: &[Request],
+    started: &mpsc::Sender<(Option<u32>, Vec<usize>)>,
+    requests: &Requests,
+) {
     let mut message = MSG::default();
     // SAFETY: `message` is a valid MSG this thread owns. Peeking makes
     // sure the thread has a message queue before anyone posts to it.
     unsafe {
         let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
     }
-    // A thread hotkey: WM_HOTKEY arrives in this thread's queue.
-    // SAFETY: plain values, no window handle; the id is ours alone.
-    if unsafe { RegisterHotKey(None, 1, modifiers | MOD_NOREPEAT, key) }.is_err() {
-        let _ = started.send(None);
+    let mut registered = Vec::new();
+    let mut failed = Vec::new();
+    for (index, hotkey) in keys.iter().enumerate() {
+        let (modifiers, key) = win32(*hotkey);
+        let Ok(id) = i32::try_from(index + 1) else {
+            failed.push(index);
+            continue;
+        };
+        // A thread hotkey: WM_HOTKEY arrives in this thread's queue.
+        // SAFETY: plain values, no window handle; the ids are ours alone.
+        if unsafe { RegisterHotKey(None, id, modifiers | MOD_NOREPEAT, key) }.is_ok() {
+            registered.push(id);
+        } else {
+            failed.push(index);
+        }
+    }
+    if registered.is_empty() {
+        let _ = started.send((None, failed));
         return;
     }
     // SAFETY: plain call.
-    let _ = started.send(Some(unsafe { GetCurrentThreadId() }));
+    let _ = started.send((Some(unsafe { GetCurrentThreadId() }), failed));
     // SAFETY: `message` is a valid MSG this thread owns. GetMessage
     // returns false on WM_QUIT.
     while unsafe { GetMessageW(&mut message, None, 0, 0) }.as_bool() {
         if message.message == WM_HOTKEY {
-            requests.send(Request::ToggleAtPointer);
+            // wParam is the id we registered: the index + 1.
+            let request = message
+                .wParam
+                .0
+                .checked_sub(1)
+                .and_then(|index| actions.get(index));
+            if let Some(request) = request {
+                requests.send(request.clone());
+            }
         }
     }
-    // SAFETY: frees the keys this thread registered.
-    let _ = unsafe { UnregisterHotKey(None, 1) };
+    for id in registered {
+        // SAFETY: frees the keys this thread registered.
+        let _ = unsafe { UnregisterHotKey(None, id) };
+    }
 }
 
 fn win32(hotkey: Hotkey) -> (HOT_KEY_MODIFIERS, u32) {

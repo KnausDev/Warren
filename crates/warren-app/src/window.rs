@@ -7,14 +7,16 @@ use eframe::egui::{
     Sense, Stroke, TextEdit, Ui, UiBuilder, Vec2, ViewportBuilder, ViewportCommand, ViewportId,
 };
 use warren_core::model::{Project, ProjectId};
+use warren_core::plan::Catalog;
 use warren_core::state::ProjectStatus;
 use warren_ipc::burrow::{Burrow, STORE_URL};
-use warren_store::{Favorites, Settings};
+use warren_store::{Favorites, Hotkey, Settings};
 
-use super::{App, Mode};
+use super::{App, Mode, Request};
 use crate::ai::{AiAction, AiPage};
 use crate::editor::{self, Draft, Editor, EditorAction};
 use crate::flyout;
+use crate::hotkey::Binding;
 use crate::{icons, system, theme};
 
 const SIDEBAR: f32 = 270.0;
@@ -239,17 +241,51 @@ impl App {
         }
     }
 
-    /// Registers the hotkey from the settings file again.
+    /// Registers the global hotkey from the settings file and every
+    /// project's own hotkey again.
     pub(super) fn start_hotkey(&mut self) {
         // Frees the old keys first, so the same keys can be taken again.
         self.hotkey = None;
+        self.project_keys = project_keys(self.catalog.as_ref().ok());
         let settings = Settings::load(&self.store.settings_file());
-        match crate::hotkey::listen(&settings, self.requests.clone()) {
-            Ok(listener) => {
-                self.hotkey = listener;
-                self.hotkey_problem = None;
+        let mut problems = Vec::new();
+        let mut bindings = Vec::new();
+        match settings.hotkey() {
+            None => {}
+            Some(Err(problem)) => problems.push(format!("The hotkey does not work: {problem}.")),
+            Some(Ok(hotkey)) => bindings.push(Binding {
+                hotkey,
+                request: Request::ToggleAtPointer,
+                taken: format!(
+                    "{} is taken by another app, so it does not open Warren. Pick another in Settings.",
+                    settings.hotkey_text()
+                ),
+            }),
+        }
+        if let Ok(catalog) = &self.catalog {
+            for (id, text) in &self.project_keys {
+                let name = catalog.get(id).map_or(id.as_str(), |p| p.name.as_str());
+                // The project file was checked when it was read.
+                let Ok(hotkey) = Hotkey::parse(text) else {
+                    continue;
+                };
+                bindings.push(Binding {
+                    hotkey,
+                    request: Request::Run(id.clone(), Mode::Switch),
+                    taken: format!("{text} for {name} is taken by another app or project."),
+                });
             }
-            Err(problem) => self.hotkey_problem = Some(problem),
+        }
+        let (listener, taken) = crate::hotkey::listen(bindings, self.requests.clone());
+        problems.extend(taken);
+        self.hotkey = listener;
+        self.hotkey_problem = (!problems.is_empty()).then(|| problems.join(" "));
+    }
+
+    /// Registers the keys again when a project's hotkey changed.
+    pub(super) fn check_project_keys(&mut self) {
+        if project_keys(self.catalog.as_ref().ok()) != self.project_keys {
+            self.start_hotkey();
         }
     }
 
@@ -765,4 +801,13 @@ fn quiet(ui: &mut Ui, text: &str) {
             .font(theme::regular(13.0))
             .color(theme::QUIET),
     );
+}
+
+/// Every project that has its own hotkey, with the key as written.
+fn project_keys(catalog: Option<&Catalog>) -> Vec<(ProjectId, String)> {
+    catalog
+        .into_iter()
+        .flat_map(|c| c.values())
+        .filter_map(|p| p.hotkey.clone().map(|key| (p.id.clone(), key)))
+        .collect()
 }

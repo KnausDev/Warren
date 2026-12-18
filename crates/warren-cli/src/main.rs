@@ -179,7 +179,7 @@ impl Platform for NoPlatform {
     fn apply(
         &mut self,
         _: &warren_core::model::Action,
-        _: &warren_core::exec::Place<'_>,
+        _: Option<&str>,
     ) -> Result<Vec<warren_core::state::Resource>, Self::Error> {
         match *self {}
     }

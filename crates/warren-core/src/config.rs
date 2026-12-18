@@ -23,8 +23,6 @@
 //! url = "https://my-app.example.dev"
 //! ```
 
-use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
 
 use crate::model::{
@@ -44,8 +42,6 @@ pub enum ConfigError {
     EmptyName,
     #[error("color `{0}` must look like #rrggbb")]
     InvalidColor(String),
-    #[error("`{0}` is not a usable environment variable name (letters, digits and _)")]
-    InvalidEnvName(String),
     #[error("hotkey: {0}")]
     InvalidHotkey(String),
     #[error("action {index}: {problem}")]
@@ -104,10 +100,6 @@ pub struct RawProject {
     /// Goes straight to the project from any app, e.g. "Ctrl+Alt+1".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hotkey: Option<String>,
-    /// Environment variables for the apps, terminals and commands the
-    /// project starts, e.g. `AWS_PROFILE = "client"`.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub env: BTreeMap<String, String>,
     #[serde(default)]
     pub actions: Vec<RawAction>,
 }
@@ -264,7 +256,6 @@ impl RawProject {
             color: Some(project.color.clone()),
             own_desktop: (!project.own_desktop).then_some(false),
             hotkey: project.hotkey.clone(),
-            env: project.env.clone(),
             actions: project.actions.iter().map(RawAction::from_action).collect(),
         }
     }
@@ -354,9 +345,6 @@ impl RawProject {
             })
             .collect::<Result<Vec<_>, _>>()?;
 
-        if let Some(bad) = self.env.keys().find(|k| !is_env_name(k)) {
-            return Err(ConfigError::InvalidEnvName(bad.clone()));
-        }
         let hotkey = self
             .hotkey
             .map(|text| text.trim().to_owned())
@@ -372,7 +360,6 @@ impl RawProject {
             color,
             own_desktop: self.own_desktop.unwrap_or(true),
             hotkey,
-            env: self.env,
             actions,
         })
     }
@@ -482,16 +469,6 @@ impl RawAction {
     }
 }
 
-/// Letters, digits and `_`, not starting with a digit: a name every shell
-/// accepts.
-fn is_env_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
 fn is_hex_color(s: &str) -> bool {
     s.len() == 7 && s.starts_with('#') && s[1..].chars().all(|c| c.is_ascii_hexdigit())
 }
@@ -537,18 +514,14 @@ mod tests {
     }
 
     #[test]
-    fn env_and_hotkeys_are_read_and_checked() {
+    fn hotkeys_are_read_and_checked() {
         let project = parse_project(
             "p",
-            "name = \"P\"\nhotkey = \"Ctrl+Alt+1\"\n[env]\nAWS_PROFILE = \"client\"\n\
+            "name = \"P\"\nhotkey = \"Ctrl+Alt+1\"\n\
              [[actions]]\nkind = \"command\"\nrun = \"npm run dev\"\non = \"devbox\"\n",
         );
         let project = project.expect("valid project");
         assert_eq!(project.hotkey.as_deref(), Some("Ctrl+Alt+1"));
-        assert_eq!(
-            project.env.get("AWS_PROFILE").map(String::as_str),
-            Some("client")
-        );
         assert_eq!(
             project.actions[0].kind,
             ActionKind::Command {
@@ -562,10 +535,6 @@ mod tests {
             .map(|text| parse_project("p", &text));
         assert!(matches!(again, Ok(Ok(p)) if p == project));
 
-        assert!(matches!(
-            parse_project("p", "name = \"P\"\n[env]\n\"BAD-NAME\" = \"x\"\n"),
-            Err(ConfigError::InvalidEnvName(_))
-        ));
         assert!(matches!(
             parse_project("p", "name = \"P\"\nhotkey = \"W\"\n"),
             Err(ConfigError::InvalidHotkey(_))

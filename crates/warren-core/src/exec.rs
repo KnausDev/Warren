@@ -28,7 +28,12 @@ pub trait Platform {
     fn remove_desktop(&mut self, desktop: &str) -> Result<(), Self::Error>;
 
     /// Opens or starts an action and returns everything it started.
-    fn apply(&mut self, action: &Action, place: &Place<'_>) -> Result<Vec<Resource>, Self::Error>;
+    /// `desktop` is the project's desktop, if it has one.
+    fn apply(
+        &mut self,
+        action: &Action,
+        desktop: Option<&str>,
+    ) -> Result<Vec<Resource>, Self::Error>;
 
     /// Undoes an applied action. `reason` decides between the action's
     /// `when_leaving` choice and a full stop.
@@ -45,16 +50,6 @@ pub trait Platform {
 
     /// Listening ports on the given hosts.
     fn snapshot(&mut self, hosts: &BTreeSet<Host>) -> Result<World, Self::Error>;
-}
-
-/// Where and for which project an action runs.
-#[derive(Debug, Clone, Copy)]
-pub struct Place<'a> {
-    pub project: &'a ProjectId,
-    /// The project's desktop, if it has one.
-    pub desktop: Option<&'a str>,
-    /// Environment variables for programs the action starts.
-    pub env: &'a std::collections::BTreeMap<String, String>,
 }
 
 /// How one step went.
@@ -166,21 +161,12 @@ fn run_step<P: Platform>(
             }
         }
         Step::Apply { project, action } => {
-            let Some(owner) = catalog.get(project) else {
-                return unknown(project);
-            };
-            let Some(config) = owner.action(*action) else {
+            let Some(config) = catalog.get(project).and_then(|p| p.action(*action)) else {
                 return unknown(project);
             };
             let desktop = state.project(project).and_then(|p| p.desktop.clone());
-            let place = Place {
-                project,
-                desktop: desktop.as_deref(),
-                env: &owner.env,
-            };
-            let applied = platform.apply(config, &place);
             let record = record_mut(state, project);
-            match applied {
+            match platform.apply(config, desktop.as_deref()) {
                 Ok(resources) => {
                     record
                         .actions
