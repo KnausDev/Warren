@@ -68,6 +68,11 @@ pub struct Requests {
 }
 
 impl Requests {
+    /// The app's context, to wake it from another thread.
+    pub fn context(&self) -> egui::Context {
+        self.ctx.clone()
+    }
+
     pub fn send(&self, request: Request) {
         // Fails only while the app shuts down.
         let _ = self.sender.send(request);
