@@ -70,6 +70,12 @@ when_leaving = "close"
 ask the running Warren app (it starts if needed), wait until it is done, and
 return the project's state. Warren's window shows each step to the user.
 
+## Commands
+
+The server also offers prompts, which assistants show as commands:
+`create-workspace`, `edit-workspace`, `start-workspace`, `stop-workspace`,
+`workspaces`. In Claude Code they are `/mcp__warren__start-workspace` and so on.
+
 ## Rules for assistants
 
 - Ask the user before replacing or deleting a project they made.
