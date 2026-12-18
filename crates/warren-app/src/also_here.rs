@@ -185,9 +185,9 @@ pub fn add(store: &Store, project: &Project, loose: &Loose) -> Result<(), String
 }
 
 /// Records the windows of a project just made from this desktop as its
-/// own, so it counts as running here. Each app action whose program is one
-/// of `adopt` gets that program's window. Warren never closes them: they
-/// stay open when the user leaves.
+/// own, so it counts as open and as the one the user is on. Each app
+/// action whose program is one of `adopt` gets that program's window.
+/// Warren never closes them: they stay open when the user leaves.
 pub fn adopt(store: &Store, project: &Project, adopt: &[Loose]) -> Result<(), String> {
     let mut actions = std::collections::BTreeMap::new();
     for (index, action) in project.actions.iter().enumerate() {
@@ -222,5 +222,7 @@ pub fn adopt(store: &Store, project: &Project, adopt: &[Loose]) -> Result<(), St
             actions,
         },
     );
+    // The user is here, with these windows in front of them.
+    state.current = Some(project.id.clone());
     store.save_state(&state).map_err(|e| e.to_string())
 }

@@ -565,7 +565,7 @@ impl Editor {
 
     pub fn show(&mut self, ui: &mut Ui, escape: bool) -> Option<EditorAction> {
         let all = ui.max_rect();
-        let header_h = 112.0;
+        let header_h = 124.0;
         let footer_h = 56.0;
         let (header, rest) = all.split_top_bottom_at_y(all.top() + header_h);
         let (body, footer) = rest.split_top_bottom_at_y(all.bottom() - footer_h);
