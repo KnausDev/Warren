@@ -1222,7 +1222,9 @@ fn demo(name: &str) -> Demo {
             record.actions.insert(ActionIndex(2), applied());
             record.actions.insert(ActionIndex(3), applied());
         }
-        state.current = Some(my_app);
+        if name != "demo-today" {
+            state.current = Some(my_app);
+        }
     }
     if let Some(communication) = id("ripgrep") {
         let record = state.projects.entry(communication).or_default();
@@ -1230,7 +1232,7 @@ fn demo(name: &str) -> Demo {
         record.actions.insert(ActionIndex(0), applied());
         record.actions.insert(ActionIndex(1), applied());
     }
-    let away = name == "demo-away";
+    let away = name == "demo-away" || name == "demo-today";
     Demo {
         catalog,
         on_desktop_of: if away { None } else { state.current.clone() },
@@ -1337,7 +1339,10 @@ fn demo_job(name: &str) -> Option<Job> {
         });
         steps.push(done(apply(3)));
     }
-    let (_sender, inbox) = mpsc::channel();
+    let (sender, inbox) = mpsc::channel();
+    // Kept open, so the snapshot shows a switch at work, not one that
+    // stopped answering.
+    std::mem::forget(sender);
     Some(Job {
         project: "Burrow SSH".to_owned(),
         target,
