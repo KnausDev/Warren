@@ -18,13 +18,20 @@ param(
     [switch]$Install
 )
 $ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
+
+# Windows PowerShell treats a program's progress on stderr as an error;
+# only the exit code says whether it failed.
+function Invoke-Native {
+    $ErrorActionPreference = 'Continue'
+    & $args[0] $args[1..($args.Count - 1)] 2>&1 | ForEach-Object { "$_" }
+    if ($LASTEXITCODE) { throw "$($args[0]) failed with exit code $LASTEXITCODE" }
+}
 
 $root = Split-Path $PSScriptRoot
 $stage = Join-Path $root 'target\msix\package'
 $palette = Join-Path $root 'crates\warren-command-palette'
 
-cargo build --release --package warren-app --package warren-command-palette --manifest-path (Join-Path $root 'Cargo.toml')
+Invoke-Native cargo build --release --package warren-app --package warren-command-palette --manifest-path (Join-Path $root 'Cargo.toml')
 
 # Windows runs an installed package from its folder: remove it before
 # replacing the files. The extension used to be a package of its own.
@@ -66,5 +73,5 @@ if (-not $makeappx) {
     throw 'makeappx.exe not found. Install the Windows SDK, or use -Install to try the package.'
 }
 $msix = Join-Path $root 'target\msix\Warren.msix'
-& $makeappx.FullName pack /o /d $stage /p $msix
+Invoke-Native $makeappx.FullName pack /o /d $stage /p $msix
 Write-Host "Made $msix"
