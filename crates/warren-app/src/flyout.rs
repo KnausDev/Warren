@@ -6,7 +6,10 @@ use std::path::Path;
 use eframe::egui::{
     self, Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
+use warren_core::exec::{Outcome, StepReport};
 use warren_core::model::{Action as ProjectAction, ActionKind, Host, Project, WhenLeaving};
+use warren_core::model::{ActionIndex, ProjectId};
+use warren_core::plan::{Catalog, Step, UndoReason};
 use warren_core::state::{ActionState, State};
 
 use crate::theme;
@@ -57,11 +60,11 @@ pub fn card(
     let (words, color) = match place {
         Where::Here => ("You are here", theme::GREEN),
         Where::OnItsDesktop => ("You are on its desktop", theme::ACCENT),
-        Where::Away => ("Open on its desktop, you are elsewhere", theme::QUIET),
+        Where::Away => ("Open, you are elsewhere", theme::QUIET),
     };
     let buttons = match place {
         Where::Here => 100.0,
-        Where::OnItsDesktop | Where::Away => 214.0,
+        Where::OnItsDesktop | Where::Away => 206.0,
     };
     let text_left = badge.right() + 12.0;
     let text_width = head.right() - buttons - text_left;
@@ -107,7 +110,7 @@ pub fn card(
             Where::Away => Some(("Go there", "Go to this project's desktop")),
         };
         if let Some((text, hover)) = go
-            && put(ui, 108.0, accent_button(text))
+            && put(ui, 94.0, accent_button(text))
                 .on_hover_text(hover)
                 .clicked()
         {
@@ -205,7 +208,7 @@ fn action_row(
     };
     painter.circle_filled(Pos2::new(row.left() + 16.0, row.center().y), 4.5, dot);
     let side_width = match (again, side) {
-        (Some(_), _) if !busy => 96.0,
+        (Some(_), _) if !busy => 112.0,
         (_, Some(_)) => 128.0,
         _ => 8.0,
     };
@@ -230,8 +233,8 @@ fn action_row(
         && !busy
     {
         let rect = Rect::from_min_size(
-            Pos2::new(row.right() - 92.0, row.center().y - 14.0),
-            Vec2::new(84.0, 28.0),
+            Pos2::new(row.right() - 104.0, row.center().y - 14.0),
+            Vec2::new(96.0, 28.0),
         );
         return ui.put(rect, small_button(text)).clicked();
     }
@@ -373,12 +376,277 @@ pub fn chip(ui: &mut Ui, project: &Project, open: bool) -> egui::Response {
     response.on_hover_text(hover)
 }
 
+/// A switch or stop as the user sees it.
+pub struct JobView<'a> {
+    pub target: &'a ProjectId,
+    pub stopping: bool,
+    pub steps: &'a [StepReport],
+    pub running: bool,
+    /// An error that ended the whole run early.
+    pub error: Option<&'a str>,
+}
+
+/// What the user asked for after a run with problems.
+pub enum JobAction {
+    TryAgain,
+    Edit,
+    Dismiss,
+}
+
+/// The run's steps in plain words, grouped into leaving the old project
+/// and opening (or stopping) the new one; after problems, what went wrong
+/// and what to do about it.
+pub fn job(ui: &mut Ui, catalog: &Catalog, job: &JobView<'_>) -> Option<JobAction> {
+    let name = |id: &ProjectId| {
+        catalog
+            .get(id)
+            .map_or_else(|| id.to_string(), |p| p.name.clone())
+    };
+    let target = catalog.get(job.target);
+    let width = ui.available_width();
+
+    // Head: badge and what is happening.
+    let (head, _) = ui.allocate_exact_size(Vec2::new(width, 44.0), Sense::hover());
+    let painter = ui.painter().clone();
+    let badge = Rect::from_min_size(head.left_top() + Vec2::new(0.0, 2.0), Vec2::splat(40.0));
+    if let Some(project) = target {
+        painter.rect_filled(badge, 6.0, theme::project_color(&project.color));
+        painter.text(
+            badge.center(),
+            Align2::CENTER_CENTER,
+            &project.initials,
+            theme::bold(15.0),
+            Color32::WHITE,
+        );
+    }
+    let problems: Vec<(String, String)> = job
+        .steps
+        .iter()
+        .filter_map(|report| match &report.outcome {
+            Outcome::Blocked(why) | Outcome::Failed(why) => Some((
+                step_words(catalog, &report.step, &report.outcome),
+                why.clone(),
+            )),
+            _ => None,
+        })
+        .chain(
+            job.error
+                .map(|e| ("Warren could not finish".to_owned(), e.to_owned())),
+        )
+        .collect();
+    let verb = match (job.running, job.stopping, problems.is_empty()) {
+        (true, false, _) => "Switching to",
+        (true, true, _) => "Stopping",
+        (false, false, true) => "You are in",
+        (false, true, true) => "Stopped",
+        (false, false, false) => "Opened with problems:",
+        (false, true, false) => "Stopped with problems:",
+    };
+    let leaving = job.steps.iter().find_map(|r| match &r.step {
+        Step::Undo {
+            project,
+            reason: UndoReason::Leaving,
+            ..
+        } if project != job.target => Some(project.clone()),
+        _ => None,
+    });
+    let text_left = badge.right() + 12.0;
+    let title = one_line(
+        ui,
+        &format!("{verb} {}", name(job.target)),
+        theme::bold(15.0),
+        theme::TEXT,
+        head.right() - text_left - 24.0,
+    );
+    painter.galley(Pos2::new(text_left, head.top() + 3.0), title, theme::TEXT);
+    if let Some(left) = &leaving {
+        painter.text(
+            Pos2::new(text_left, head.top() + 32.0),
+            Align2::LEFT_CENTER,
+            format!("leaving {}", name(left)),
+            theme::regular(12.5),
+            theme::QUIET,
+        );
+    }
+    if job.running {
+        let spinner = Rect::from_center_size(
+            Pos2::new(head.right() - 10.0, head.top() + 14.0),
+            Vec2::splat(16.0),
+        );
+        ui.put(
+            spinner,
+            egui::Spinner::new().size(16.0).color(theme::ACCENT),
+        );
+    }
+    ui.add_space(8.0);
+
+    // Steps, in two groups.
+    let mut group: Option<bool> = None;
+    for report in job.steps {
+        let Some(project) = step_project(&report.step) else {
+            continue;
+        };
+        let leaving_step = project != job.target;
+        if group != Some(leaving_step) {
+            group = Some(leaving_step);
+            let heading = if leaving_step {
+                format!("Leaving {}", name(project))
+            } else if job.stopping {
+                format!("Stopping {}", name(project))
+            } else {
+                format!("Opening {}", name(project))
+            };
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(heading)
+                    .font(theme::regular(12.5))
+                    .color(theme::QUIET),
+            );
+        }
+        let (mark, color) = match &report.outcome {
+            Outcome::Done => ("✓", theme::GREEN),
+            Outcome::Skipped(_) => ("–", theme::GRAY),
+            Outcome::Blocked(_) => ("!", theme::YELLOW),
+            Outcome::Failed(_) => ("✕", theme::RED),
+        };
+        let (line, _) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::hover());
+        painter.text(
+            Pos2::new(line.left() + 8.0, line.center().y),
+            Align2::CENTER_CENTER,
+            mark,
+            theme::bold(13.0),
+            color,
+        );
+        let words = one_line(
+            ui,
+            &step_words(catalog, &report.step, &report.outcome),
+            theme::regular(13.0),
+            theme::TEXT,
+            width - 24.0,
+        );
+        painter.galley(
+            Pos2::new(line.left() + 24.0, line.center().y - words.size().y / 2.0),
+            words,
+            theme::TEXT,
+        );
+    }
+    if job.running {
+        return None;
+    }
+
+    // What went wrong, and what to do.
+    ui.add_space(12.0);
+    for (title, why) in &problems {
+        egui::Frame::new()
+            .fill(Color32::from_rgba_unmultiplied(252, 225, 0, 18))
+            .stroke(Stroke::new(1.0, theme::YELLOW))
+            .corner_radius(6.0)
+            .inner_margin(egui::Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.set_width(width - 26.0);
+                ui.label(
+                    RichText::new(title)
+                        .font(theme::bold(13.5))
+                        .color(theme::TEXT),
+                );
+                ui.label(
+                    RichText::new(why)
+                        .font(theme::regular(12.5))
+                        .color(theme::QUIET),
+                );
+            });
+        ui.add_space(6.0);
+    }
+    if !problems.is_empty() {
+        ui.label(
+            RichText::new("Everything else opened. Warren only stops what it started, so it left those programs alone.")
+                .font(theme::regular(12.5))
+                .color(theme::QUIET),
+        );
+        ui.add_space(8.0);
+    }
+    let mut action = None;
+    ui.horizontal(|ui| {
+        if ui.add(accent_button("Try again")).clicked() {
+            action = Some(JobAction::TryAgain);
+        }
+        if ui.add(button("Edit project")).clicked() {
+            action = Some(JobAction::Edit);
+        }
+        if ui.add(button("OK")).clicked() {
+            action = Some(JobAction::Dismiss);
+        }
+    });
+    action
+}
+
+fn step_project(step: &Step) -> Option<&ProjectId> {
+    match step {
+        Step::EnsureDesktop { project }
+        | Step::GoToDesktop { project }
+        | Step::RemoveDesktop { project }
+        | Step::Apply { project, .. }
+        | Step::Undo { project, .. }
+        | Step::Blocked { project, .. } => Some(project),
+        Step::SetCurrent { .. } => None,
+    }
+}
+
+/// A step in plain words, like "Opened Zed".
+fn step_words(catalog: &Catalog, step: &Step, outcome: &Outcome) -> String {
+    let title = |project: &ProjectId, action: &ActionIndex| {
+        catalog
+            .get(project)
+            .and_then(|p| p.action(*action))
+            .map_or_else(|| format!("action {action}"), |a| describe(a).0)
+    };
+    let failed = matches!(outcome, Outcome::Failed(_) | Outcome::Blocked(_));
+    match step {
+        Step::EnsureDesktop { .. } if failed => "Could not create its desktop".to_owned(),
+        Step::EnsureDesktop { .. } => "Its desktop is ready".to_owned(),
+        Step::GoToDesktop { .. } if failed => "Could not go to its desktop".to_owned(),
+        Step::GoToDesktop { .. } => "Went to its desktop".to_owned(),
+        Step::RemoveDesktop { .. } if failed => "Could not remove its desktop".to_owned(),
+        Step::RemoveDesktop { .. } => "Removed its desktop".to_owned(),
+        Step::Apply { project, action } if failed => {
+            format!("Could not open {}", title(project, action))
+        }
+        Step::Apply { project, action } => format!("Opened {}", title(project, action)),
+        Step::Undo {
+            project, action, ..
+        } if failed => {
+            format!("Could not close {}", title(project, action))
+        }
+        Step::Undo {
+            project,
+            action,
+            reason: UndoReason::PortNeeded { port, by },
+        } => format!(
+            "Closed {}, {} needs port {port}",
+            title(project, action),
+            catalog
+                .get(by)
+                .map_or_else(|| by.to_string(), |p| p.name.clone())
+        ),
+        Step::Undo {
+            project, action, ..
+        } => format!("Closed {}", title(project, action)),
+        Step::Blocked {
+            project, action, ..
+        } => {
+            format!("Did not open {}", title(project, action))
+        }
+        Step::SetCurrent { .. } => String::new(),
+    }
+}
+
 pub fn button(text: &str) -> egui::Button<'_> {
     egui::Button::new(RichText::new(text).font(theme::regular(13.0)))
 }
 
 fn small_button(text: &str) -> egui::Button<'_> {
     egui::Button::new(RichText::new(text).font(theme::regular(12.5)))
+        .wrap_mode(egui::TextWrapMode::Extend)
 }
 
 fn accent_button(text: &str) -> egui::Button<'_> {

@@ -72,6 +72,7 @@ enum Progress {
 /// A switch or stop that is running, or the last one that finished.
 struct Job {
     project: String,
+    target: ProjectId,
     mode: Mode,
     steps: Vec<StepReport>,
     /// `None` while running.
@@ -153,11 +154,13 @@ struct Snapshots {
     pending: Arc<AtomicBool>,
 }
 
-const SNAPSHOT_STEPS: [&str; 8] = [
+const SNAPSHOT_STEPS: [&str; 10] = [
     "list",
     "demo",
     "demo-away",
     "demo-search",
+    "demo-switching",
+    "demo-problem",
     "add",
     "editor",
     "editor-advanced",
@@ -408,6 +411,7 @@ impl App {
                 self.on_desktop_of = demo.on_desktop_of;
                 self.on_other_desktop = demo.on_other_desktop;
                 self.query = demo.query;
+                self.job = demo.job;
             }
             let page = match (name, first) {
                 ("add", _) => Page::Add,
@@ -500,12 +504,14 @@ impl App {
             return;
         }
         let name = self.project_name(&project);
+        let project_id = project.clone();
         let (sender, inbox) = mpsc::channel();
         let store = self.store.clone();
         let ctx = self.requests.ctx.clone();
         thread::spawn(move || run_job(&store, &project, mode, &sender, &ctx));
         self.job = Some(Job {
             project: name,
+            target: project_id,
             mode,
             steps: Vec::new(),
             result: None,
@@ -595,14 +601,7 @@ impl App {
             );
             body = rest.with_min_y(rest.top() + 8.0);
         }
-        let job_height = self.job.as_ref().map_or(0.0, job_height);
-        let (main, job_area) = body.split_top_bottom_at_y(body.bottom() - job_height);
-        if let Some(a) = self.body(ui, main) {
-            action = Some(a);
-        }
-        if let Some(job) = &self.job
-            && let Some(a) = job_card(ui, job_area, job)
-        {
+        if let Some(a) = self.body(ui, body) {
             action = Some(a);
         }
         footer_bar(ui, footer.shrink2(Vec2::new(10.0, 0.0))).or(action)
@@ -654,7 +653,33 @@ impl App {
             });
             return None;
         }
-        let busy = self.job.as_ref().is_some_and(Job::running);
+        if let Some(job) = &self.job {
+            let view = flyout::JobView {
+                target: &job.target,
+                stopping: job.mode == Mode::Stop,
+                steps: &job.steps,
+                running: job.running(),
+                error: match &job.result {
+                    Some(Err(err)) => Some(err),
+                    _ => None,
+                },
+            };
+            let target = job.target.clone();
+            let mode = job.mode;
+            let mut picked = None;
+            ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
+                ScrollArea::vertical().id_salt("job").show(ui, |ui| {
+                    ui.set_width(area.width());
+                    picked = flyout::job(ui, catalog, &view);
+                });
+            });
+            return match picked? {
+                flyout::JobAction::TryAgain => Some(Action::Run(target, mode)),
+                flyout::JobAction::Edit => Some(Action::Edit(target)),
+                flyout::JobAction::Dismiss => Some(Action::Dismiss),
+            };
+        }
+        let busy = false;
         let query = self.query.trim().to_lowercase();
         if !query.is_empty() {
             let found: Vec<&Project> = catalog
@@ -796,6 +821,7 @@ struct Demo {
     on_desktop_of: Option<ProjectId>,
     on_other_desktop: bool,
     query: String,
+    job: Option<Job>,
 }
 
 /// Example projects and state for snapshots, the same on every PC.
@@ -857,12 +883,66 @@ fn demo(name: &str) -> Demo {
         on_desktop_of: if away { None } else { state.current.clone() },
         on_other_desktop: away,
         state,
+        job: demo_job(name),
         query: if name == "demo-search" {
             "a".to_owned()
         } else {
             String::new()
         },
     }
+}
+
+/// A made-up switch from Gaming to My App, running or finished with a problem.
+fn demo_job(name: &str) -> Option<Job> {
+    use warren_core::plan::{Step, UndoReason};
+    let running = name == "demo-switching";
+    if !running && name != "demo-problem" {
+        return None;
+    }
+    let target = ProjectId::new("my-app").ok()?;
+    let gaming = ProjectId::new("gaming").ok()?;
+    let done = |step| StepReport {
+        step,
+        outcome: Outcome::Done,
+    };
+    let apply = |action| Step::Apply {
+        project: target.clone(),
+        action: ActionIndex(action),
+    };
+    let mut steps = vec![
+        done(Step::Undo {
+            project: gaming,
+            action: ActionIndex(2),
+            reason: UndoReason::Leaving,
+        }),
+        done(Step::EnsureDesktop {
+            project: target.clone(),
+        }),
+        done(Step::GoToDesktop {
+            project: target.clone(),
+        }),
+        done(apply(0)),
+        done(apply(1)),
+    ];
+    if !running {
+        steps.push(StepReport {
+            step: apply(2),
+            outcome: Outcome::Blocked(
+                "Port 8000 on this PC is used by node.exe (PID 4120), which Warren did not start."
+                    .to_owned(),
+            ),
+        });
+        steps.push(done(apply(3)));
+    }
+    let (_sender, inbox) = mpsc::channel();
+    Some(Job {
+        project: "My App".to_owned(),
+        target,
+        mode: Mode::Switch,
+        steps,
+        result: (!running).then_some(Ok(())),
+        inbox,
+    })
 }
 
 fn run_job(
@@ -1051,84 +1131,6 @@ fn status_words(project: &Project, state: &State, status: ProjectStatus) -> (Col
             )
         }
     }
-}
-
-fn job_height(job: &Job) -> f32 {
-    let lines = if job.running() {
-        job.steps.len().min(6) + 1
-    } else {
-        job.problems().len().min(5) + 1
-    };
-    40.0 + lines as f32 * 20.0 + if job.running() { 0.0 } else { 36.0 }
-}
-
-/// What the running switch is doing, or what went wrong in the last one.
-fn job_card(ui: &mut Ui, area: Rect, job: &Job) -> Option<Action> {
-    let card = area.shrink2(Vec2::new(2.0, 4.0));
-    ui.painter().rect(
-        card,
-        6.0,
-        theme::white(14),
-        Stroke::new(1.0, theme::white(24)),
-        StrokeKind::Inside,
-    );
-    let mut action = None;
-    ui.scope_builder(
-        UiBuilder::new().max_rect(card.shrink2(Vec2::new(14.0, 10.0))),
-        |ui| {
-            ui.spacing_mut().item_spacing.y = 3.0;
-            let verb = match job.mode {
-                Mode::Switch => "Opening",
-                Mode::Stop => "Stopping",
-            };
-            if job.running() {
-                ui.horizontal(|ui| {
-                    ui.add(egui::Spinner::new().size(14.0).color(theme::ACCENT));
-                    ui.label(
-                        RichText::new(format!("{verb} {}", job.project)).font(theme::bold(13.5)),
-                    );
-                });
-                let skip = job.steps.len().saturating_sub(6);
-                for step in &job.steps[skip..] {
-                    let (color, mark) = match &step.outcome {
-                        Outcome::Done => (theme::GREEN, "✓"),
-                        Outcome::Skipped(_) => (theme::GRAY, "–"),
-                        Outcome::Blocked(_) => (theme::YELLOW, "!"),
-                        Outcome::Failed(_) => (theme::RED, "✕"),
-                    };
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(mark).color(color).font(theme::bold(13.0)));
-                        ui.label(
-                            RichText::new(step.step.to_string())
-                                .font(theme::regular(12.5))
-                                .color(theme::QUIET),
-                        );
-                    });
-                }
-            } else {
-                ui.label(
-                    RichText::new(format!("{} {} needs your attention", verb, job.project))
-                        .font(theme::bold(13.5))
-                        .color(theme::YELLOW),
-                );
-                for problem in job.problems().iter().take(5) {
-                    ui.label(
-                        RichText::new(problem)
-                            .font(theme::regular(12.5))
-                            .color(theme::QUIET),
-                    );
-                }
-                ui.add_space(6.0);
-                if ui
-                    .button(RichText::new("OK").font(theme::regular(13.0)))
-                    .clicked()
-                {
-                    action = Some(Action::Dismiss);
-                }
-            }
-        },
-    );
-    action
 }
 
 fn footer_bar(ui: &mut Ui, area: Rect) -> Option<Action> {
