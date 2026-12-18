@@ -117,7 +117,9 @@ fn read_png(path: &str) -> Option<Icon> {
     buf.truncate(info.buffer_size());
     let rgba: Vec<u8> = match info.color_type {
         png::ColorType::Rgba => buf
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .flat_map(|p| {
                 let a = u16::from(p[3]);
                 let mul = |c: u8| ((u16::from(c) * a + 127) / 255) as u8;
@@ -125,11 +127,15 @@ fn read_png(path: &str) -> Option<Icon> {
             })
             .collect(),
         png::ColorType::Rgb => buf
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .flat_map(|p| [p[0], p[1], p[2], 255])
             .collect(),
         png::ColorType::GrayscaleAlpha => buf
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .flat_map(|p| {
                 let g = ((u16::from(p[0]) * u16::from(p[1]) + 127) / 255) as u8;
                 [g, g, g, p[1]]
