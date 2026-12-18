@@ -8,9 +8,12 @@ use eframe::egui::{
     self, Align, Align2, Color32, ComboBox, Layout, Rect, RichText, ScrollArea, Sense, Stroke,
     StrokeKind, TextEdit, Ui, UiBuilder, Vec2,
 };
+use std::path::PathBuf;
 use warren_core::config::{ConfigError, RawAction, RawKind, RawProject};
 use warren_core::model::{Project, ProjectId, Shutdown, WhenLeaving};
+
 use warren_ipc::burrow::{self, Burrow};
+use warren_store::{FavoriteApp, Favorites};
 
 use crate::theme;
 
@@ -497,12 +500,22 @@ pub struct Editor {
     /// The project is open; only edits that keep its actions in place work.
     pub open: bool,
     confirm_delete: bool,
-    /// Burrow SSH and its tunnels, for tunnel actions.
+    /// What the forms offer to pick from.
+    sources: Sources,
+}
+
+/// What the forms offer to pick from: Burrow's tunnels, the user's favorite
+/// programs and the installed ones.
+struct Sources {
     burrow: Burrow,
+    favorites: Favorites,
+    favorites_file: PathBuf,
+    /// The search text in the program list.
+    filter: String,
 }
 
 impl Editor {
-    pub fn new(draft: Draft, open: bool) -> Self {
+    pub fn new(draft: Draft, open: bool, favorites_file: PathBuf) -> Self {
         let selected = (!draft.actions.is_empty()).then_some(0);
         Self {
             draft,
@@ -510,7 +523,12 @@ impl Editor {
             error: None,
             open,
             confirm_delete: false,
-            burrow: Burrow::look(),
+            sources: Sources {
+                burrow: Burrow::look(),
+                favorites: Favorites::load(&favorites_file),
+                favorites_file,
+                filter: String::new(),
+            },
         }
     }
 
@@ -541,14 +559,14 @@ impl Editor {
         theme_card(ui, right);
         if let Some(index) = self.selected.filter(|i| *i < self.draft.actions.len()) {
             let open = self.open;
-            let burrow = &self.burrow;
+            let sources = &mut self.sources;
             ui.scope_builder(
                 UiBuilder::new().max_rect(right.shrink2(Vec2::new(16.0, 14.0))),
                 |ui| {
                     ScrollArea::vertical()
                         .id_salt("action detail")
                         .show(ui, |ui| {
-                            action_detail(ui, &mut self.draft.actions[index], open, burrow);
+                            action_detail(ui, &mut self.draft.actions[index], open, sources);
                         });
                 },
             );
@@ -691,12 +709,28 @@ impl Editor {
                         .show_ui(ui, |ui| {
                             for kind in RawKind::ALL {
                                 if ui.selectable_label(false, kind_label(kind)).clicked() {
-                                    added = Some(kind);
+                                    added = Some(DraftAction::new(kind));
+                                }
+                            }
+                            if !self.sources.favorites.apps.is_empty() {
+                                ui.separator();
+                                ui.label(
+                                    RichText::new("Favorites")
+                                        .font(theme::regular(12.0))
+                                        .color(theme::HINT),
+                                );
+                            }
+                            for favorite in &self.sources.favorites.apps {
+                                if ui.selectable_label(false, &favorite.name).clicked() {
+                                    let mut action = DraftAction::new(RawKind::App);
+                                    action.main.clone_from(&favorite.program);
+                                    action.args.clone_from(&favorite.arguments);
+                                    added = Some(action);
                                 }
                             }
                         });
-                    if let Some(kind) = added {
-                        self.draft.actions.push(DraftAction::new(kind));
+                    if let Some(action) = added {
+                        self.draft.actions.push(action);
                         self.selected = Some(self.draft.actions.len() - 1);
                     }
                 });
@@ -830,6 +864,109 @@ fn field(ui: &mut Ui, value: &mut String, width: f32, hint: &str) -> egui::Respo
     )
 }
 
+/// A program from the favorites or the Start menu, or any typed in.
+fn program_field(ui: &mut Ui, action: &mut DraftAction, width: f32, sources: &mut Sources) {
+    crate::programs::load(ui.ctx());
+    let installed = crate::programs::installed();
+    let mut picked: Option<(String, String)> = None;
+    ComboBox::from_id_salt("pick program")
+        .selected_text(RichText::new("Choose a program…").font(theme::regular(14.0)))
+        .width(width)
+        .height(360.0)
+        .show_ui(ui, |ui| {
+            ui.add(
+                TextEdit::singleline(&mut sources.filter)
+                    .hint_text("Search")
+                    .desired_width(f32::INFINITY),
+            )
+            .request_focus();
+            let filter = sources.filter.trim().to_lowercase();
+            let matches = |name: &str| filter.is_empty() || name.to_lowercase().contains(&filter);
+            let heading = |ui: &mut Ui, text: &str| {
+                ui.label(
+                    RichText::new(text)
+                        .font(theme::regular(12.0))
+                        .color(theme::HINT),
+                );
+            };
+            let favorites: Vec<_> = sources
+                .favorites
+                .apps
+                .iter()
+                .filter(|f| matches(&f.name))
+                .collect();
+            if !favorites.is_empty() {
+                heading(ui, "Favorites");
+                for favorite in favorites {
+                    if ui.selectable_label(false, &favorite.name).clicked() {
+                        picked = Some((favorite.program.clone(), favorite.arguments.clone()));
+                    }
+                }
+            }
+            heading(ui, "Installed");
+            match installed {
+                None => {
+                    ui.label("Reading the Start menu…");
+                }
+                Some(apps) => {
+                    for app in apps.iter().filter(|a| matches(&a.name)) {
+                        let response = ui
+                            .selectable_label(false, &app.name)
+                            .on_hover_text(&app.program);
+                        if response.clicked() {
+                            picked = Some((app.program.clone(), app.arguments.clone()));
+                        }
+                    }
+                }
+            }
+        });
+    if let Some((program, arguments)) = picked {
+        action.main = program;
+        if action.args.trim().is_empty() {
+            action.args = arguments;
+        }
+        sources.filter.clear();
+    }
+
+    caption(ui, "Or type a program on PATH or a full path");
+    let (_, hint) = main_label(action.kind);
+    field(ui, &mut action.main, width, hint);
+    let program = action.main.trim().to_owned();
+    if program.is_empty() {
+        return;
+    }
+    let known = installed
+        .and_then(|apps| {
+            apps.iter()
+                .find(|a| a.program.eq_ignore_ascii_case(&program))
+        })
+        .map(|app| app.name.clone());
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        let favorite = sources.favorites.contains(&program);
+        let text = if favorite {
+            "Remove from favorites"
+        } else {
+            "Add to favorites"
+        };
+        if ui.add(button(text)).clicked() {
+            sources.favorites.toggle(FavoriteApp {
+                name: known.clone().unwrap_or_else(|| action.title()),
+                program: program.clone(),
+                arguments: action.args.trim().to_owned(),
+            });
+            let _ = sources.favorites.save(&sources.favorites_file);
+        }
+        if let Some(name) = &known {
+            ui.label(
+                RichText::new(name)
+                    .font(theme::regular(12.5))
+                    .color(theme::QUIET),
+            );
+        }
+    });
+}
+
 /// Burrow's tunnels to pick from, or a way to get Burrow.
 fn tunnel_field(ui: &mut Ui, action: &mut DraftAction, width: f32, burrow: &Burrow) {
     let tunnels = burrow.tunnels();
@@ -891,13 +1028,15 @@ fn caption(ui: &mut Ui, text: &str) {
 }
 
 /// The form for one action: the essentials first, the rest under Advanced.
-fn action_detail(ui: &mut Ui, action: &mut DraftAction, open: bool, burrow: &Burrow) {
+fn action_detail(ui: &mut Ui, action: &mut DraftAction, open: bool, sources: &mut Sources) {
     let width = ui.available_width();
     ui.label(RichText::new(kind_label(action.kind)).font(theme::bold(15.0)));
     let (label, hint) = main_label(action.kind);
     caption(ui, label);
     if action.kind == RawKind::Tunnel {
-        tunnel_field(ui, action, width, burrow);
+        tunnel_field(ui, action, width, &sources.burrow);
+    } else if action.kind == RawKind::App {
+        program_field(ui, action, width, sources);
     } else {
         field(ui, &mut action.main, width, hint);
     }

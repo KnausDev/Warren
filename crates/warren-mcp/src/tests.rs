@@ -92,6 +92,17 @@ fn an_assistant_creates_reads_and_deletes_a_project() {
         "{text}"
     );
 
+    let favorites = warren_store::Favorites {
+        apps: vec![warren_store::FavoriteApp {
+            name: "Zed".into(),
+            program: "zed".into(),
+            arguments: String::new(),
+        }],
+    };
+    favorites.save(&store.favorites_file()).unwrap_or_default();
+    let (text, failed) = tool(&store, "list_programs", json!({ "search": "ze" }));
+    assert!(!failed && text.contains("\"Zed\""), "{text}");
+
     let (text, failed) = tool(&store, "list_projects", json!({}));
     assert!(!failed && text.contains("My App"), "{text}");
 

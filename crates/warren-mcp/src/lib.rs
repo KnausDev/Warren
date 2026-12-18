@@ -154,6 +154,13 @@ fn tools() -> Value {
             "annotations": { "destructiveHint": true },
         },
         {
+            "name": "list_programs",
+            "title": "List programs",
+            "description": "The user's favorite programs (use these first: they say which editor, terminal and browser the user prefers) and the programs installed on this PC, each with the path to put in an app action's `program` and its usual arguments.",
+            "inputSchema": { "type": "object", "properties": { "search": { "type": "string", "description": "Only programs whose name contains this" } } },
+            "annotations": { "readOnlyHint": true },
+        },
+        {
             "name": "list_ssh_hosts",
             "title": "List SSH hosts",
             "description": "Host aliases from the user's ~/.ssh/config, for the `on` field of compose and command actions.",
@@ -182,6 +189,7 @@ fn call(store: &Store, params: &Value) -> Value {
         "save_project" => save_project(store, &args),
         "delete_project" => delete_project(store, &args),
         "list_ssh_hosts" => Ok(json!({ "hosts": ssh_hosts() })),
+        "list_programs" => Ok(programs(store, &args)),
         "workspace_status" => workspace_status(store),
         "switch_project" => run_project(store, &args, false),
         "stop_project" => run_project(store, &args, true),
@@ -312,6 +320,31 @@ fn project_id(args: &Value) -> Result<ProjectId, String> {
         .and_then(Value::as_str)
         .ok_or("`id` is missing")?;
     ProjectId::new(id).map_err(|e| e.to_string())
+}
+
+fn programs(store: &Store, args: &Value) -> Value {
+    let search = args
+        .get("search")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_lowercase();
+    let wanted = |name: &str| search.is_empty() || name.to_lowercase().contains(&search);
+    let favorites = warren_store::Favorites::load(&store.favorites_file());
+    let favorites: Vec<Value> = favorites
+        .apps
+        .iter()
+        .filter(|app| wanted(&app.name))
+        .map(|app| json!({ "name": app.name, "program": app.program, "arguments": app.arguments }))
+        .collect();
+    #[cfg(windows)]
+    let installed: Vec<Value> = warren_platform_windows::apps::installed_apps()
+        .into_iter()
+        .filter(|app| wanted(&app.name))
+        .map(|app| json!({ "name": app.name, "program": app.program, "arguments": app.arguments }))
+        .collect();
+    #[cfg(not(windows))]
+    let installed: Vec<Value> = Vec::new();
+    json!({ "favorites": favorites, "installed": installed })
 }
 
 fn burrow_tunnels() -> Value {
