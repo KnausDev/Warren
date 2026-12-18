@@ -1013,7 +1013,7 @@ fn tunnel_field(ui: &mut Ui, action: &mut DraftAction, width: f32, burrow: &Burr
 }
 
 /// Opens a link with whatever Windows has for it, e.g. the Store.
-fn open_link(url: &str) {
+pub fn open_link(url: &str) {
     let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
 }
 

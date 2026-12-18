@@ -2,7 +2,6 @@
 
 use std::mem;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -28,6 +27,9 @@ use crate::also_here::{self, Loose};
 use crate::editor::{self, Draft, Editor, EditorAction};
 use crate::flyout::{self, one_line};
 use crate::programs;
+
+#[path = "window.rs"]
+mod window;
 use crate::system::{self, Instance};
 use crate::theme;
 use crate::tray::{Light, Tray};
@@ -50,11 +52,11 @@ pub enum Request {
     /// Open the flyout at the mouse pointer, or close it (the Dock button).
     ToggleAtPointer,
     Show,
+    /// Open the main window.
+    OpenWindow,
     Run(ProjectId, Mode),
     /// A project file changed outside the app, e.g. an AI assistant wrote it.
     ProjectsChanged,
-    /// The global hotkey could not be set up.
-    HotkeyProblem(String),
     Quit,
 }
 
@@ -115,7 +117,7 @@ impl Job {
 enum Action {
     Run(ProjectId, Mode),
     Dismiss,
-    OpenFolder,
+    OpenWindow,
     Add,
     Edit(ProjectId),
     /// Add a program that is open on the project's desktop to the project.
@@ -141,6 +143,10 @@ struct App {
     warning: Option<String>,
     /// Why the global hotkey does not work, shown with the other warnings.
     hotkey_problem: Option<String>,
+    /// The global hotkey, while it is registered.
+    hotkey: Option<crate::hotkey::Listener>,
+    /// The main window.
+    main: window::MainWindow,
     /// Where the flyout was asked to open; `None` means next to the tray.
     around: Option<(i32, i32)>,
     /// The project whose desktop the user is on, and when that was checked.
@@ -239,7 +245,7 @@ impl App {
         if let Some(instance) = instance {
             instance.on_second_start({
                 let requests = requests.clone();
-                move || requests.send(Request::Show)
+                move || requests.send(Request::OpenWindow)
             });
         }
         let server = match &snapshots {
@@ -263,6 +269,8 @@ impl App {
             page: Page::List,
             warning: None,
             hotkey_problem: None,
+            hotkey: None,
+            main: window::MainWindow::default(),
             around: None,
             on_desktop_of: None,
             also_here: Vec::new(),
@@ -289,7 +297,7 @@ impl App {
         app.reload();
         if app.snapshots.is_none() {
             watch_projects(app.store.projects_dir.clone(), app.requests.clone());
-            crate::hotkey::listen(&app.store.settings_file(), app.requests.clone());
+            app.start_hotkey();
         }
         Ok(app)
     }
@@ -331,6 +339,32 @@ impl App {
 
     /// Finds the project whose desktop the user is on. The user may have
     /// switched desktops by hand since Warren last switched.
+    /// Adds a program open on the project's desktop to the project.
+    fn act_add_here(&mut self, id: ProjectId, loose: Loose) {
+        let project = self.catalog.as_ref().ok().and_then(|c| c.get(&id)).cloned();
+        if let Some(project) = project {
+            if let Err(err) = also_here::add(&self.store, &project, &loose) {
+                self.warning = Some(err);
+            }
+            self.reload();
+            self.check_desktop();
+        }
+    }
+
+    /// How an open project relates to the desktop the user is on.
+    fn place_of(&self, id: &ProjectId) -> flyout::Where {
+        let on_its_desktop = self.on_desktop_of.as_ref() == Some(id);
+        let current = self.state.current.as_ref() == Some(id);
+        match (on_its_desktop, current) {
+            (true, true) => flyout::Where::Here,
+            (true, false) => flyout::Where::OnItsDesktop,
+            // Without knowing the desktop, trust Warren's record.
+            (false, _) if self.on_other_desktop => flyout::Where::Away,
+            (false, true) => flyout::Where::Here,
+            (false, false) => flyout::Where::Away,
+        }
+    }
+
     fn check_desktop(&mut self) {
         self.desktop_checked = Some(Instant::now());
         let current = WindowsPlatform::new().current_desktop();
@@ -395,12 +429,25 @@ impl App {
     /// Validates and saves the draft in the editor; stays in the editor
     /// with the reason when that fails.
     fn save(&mut self, ctx: &egui::Context) {
-        let Page::Edit(editor) = &mut self.page else {
+        let Page::Edit(mut editor) = std::mem::replace(&mut self.page, Page::List) else {
             return;
         };
+        if self.save_draft(&mut editor).is_some() {
+            self.go(ctx, Page::List);
+        } else {
+            self.page = Page::Edit(editor);
+        }
+    }
+
+    /// Saves the editor's draft and returns the project's id. None, with
+    /// the reason in the editor, when it can't be saved.
+    fn save_draft(&mut self, editor: &mut Editor) -> Option<ProjectId> {
         let raw = match editor.draft.to_raw() {
             Ok(raw) => raw,
-            Err((action, message)) => return editor.refuse(message, action),
+            Err((action, message)) => {
+                editor.refuse(message, action);
+                return None;
+            }
         };
         let catalog = self.catalog.as_ref().ok();
         let id = editor.draft.id.clone().unwrap_or_else(|| {
@@ -411,38 +458,57 @@ impl App {
         });
         let text = match raw.to_toml() {
             Ok(text) => text,
-            Err(err) => return editor.refuse(err.to_string(), None),
+            Err(err) => {
+                editor.refuse(err.to_string(), None);
+                return None;
+            }
         };
         let project = match parse_project(id.as_str(), &text) {
             Ok(project) => project,
-            Err(err) => return editor.refuse(err.to_string(), editor::error_action(&err)),
+            Err(err) => {
+                editor.refuse(err.to_string(), editor::error_action(&err));
+                return None;
+            }
         };
         let original = catalog.and_then(|c| c.get(&id));
         if editor.open && original.is_some_and(|o| !o.same_layout(&project)) {
-            return editor.refuse(
+            editor.refuse(
                 "The project is open. Stop it to add, remove or reorder actions or change where they run.".to_owned(),
                 None,
             );
+            return None;
         }
         if let Err(err) = self.store.save_project(&id, &raw) {
-            return editor.refuse(describe(&err), None);
+            editor.refuse(describe(&err), None);
+            return None;
         }
         self.reload();
-        self.go(ctx, Page::List);
+        Some(id)
     }
 
     fn delete(&mut self, ctx: &egui::Context) {
-        let Page::Edit(editor) = &mut self.page else {
+        let Page::Edit(mut editor) = std::mem::replace(&mut self.page, Page::List) else {
             return;
         };
+        if self.delete_draft(&mut editor) {
+            self.go(ctx, Page::List);
+        } else {
+            self.page = Page::Edit(editor);
+        }
+    }
+
+    /// Moves the edited project to the bin. False, with the reason in the
+    /// editor, when that fails.
+    fn delete_draft(&mut self, editor: &mut Editor) -> bool {
         let Some(id) = editor.draft.id.clone() else {
-            return;
+            return false;
         };
         if let Err(err) = self.store.delete_project(&id) {
-            return editor.refuse(describe(&err), None);
+            editor.refuse(describe(&err), None);
+            return false;
         }
         self.reload();
-        self.go(ctx, Page::List);
+        true
     }
 
     /// Steps through the pages for `WARREN_SNAPSHOTS`, off screen.
@@ -575,9 +641,9 @@ impl App {
             Request::Toggle | Request::ToggleAtPointer if just_hidden => {}
             Request::Toggle | Request::Show => self.show(ctx, None),
             Request::ToggleAtPointer => self.show(ctx, system::pointer()),
+            Request::OpenWindow => self.open_window(ctx),
             Request::Run(project, mode) => self.start(project, mode),
             Request::ProjectsChanged => self.reload(),
-            Request::HotkeyProblem(problem) => self.hotkey_problem = Some(problem),
             Request::Quit => {
                 self.quitting = true;
                 ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -589,24 +655,10 @@ impl App {
         match action {
             Action::Run(project, mode) => self.start(project, mode),
             Action::Dismiss => self.job = None,
-            Action::OpenFolder => {
-                let dir = self.store.projects_dir.clone();
-                let _ = std::fs::create_dir_all(&dir);
-                let _ = Command::new("explorer.exe").arg(dir).spawn();
-            }
+            Action::OpenWindow => self.open_window(ctx),
             Action::Add => self.go(ctx, Page::Add),
             Action::Edit(id) => self.edit(ctx, &id),
-            Action::AddToProject(id, loose) => {
-                let project = self.catalog.as_ref().ok().and_then(|c| c.get(&id)).cloned();
-                if let Some(project) = project {
-                    if let Err(err) = also_here::add(&self.store, &project, &loose) {
-                        self.hotkey_problem = None;
-                        self.warning = Some(err);
-                    }
-                    self.reload();
-                    self.check_desktop();
-                }
-            }
+            Action::AddToProject(id, loose) => self.act_add_here(id, loose),
             Action::Quit => self.handle(ctx, Request::Quit),
             Action::Hide => self.hide(ctx),
         }
@@ -870,17 +922,7 @@ impl App {
             .clone()
             .or_else(|| self.state.current.clone())
             .and_then(|id| catalog.get(&id));
-        let place = focus.map(|project| {
-            let on_its_desktop = self.on_desktop_of.as_ref() == Some(&project.id);
-            let current = self.state.current.as_ref() == Some(&project.id);
-            match (on_its_desktop, current) {
-                (true, true) => flyout::Where::Here,
-                (true, false) => flyout::Where::OnItsDesktop,
-                // Without knowing the desktop, trust Warren's record.
-                (false, _) if self.on_other_desktop => flyout::Where::Away,
-                (false, _) => flyout::Where::Here,
-            }
-        });
+        let place = focus.map(|project| self.place_of(&project.id));
         let mut others: Vec<&Project> = catalog
             .values()
             .filter(|p| focus.is_none_or(|f| f.id != p.id))
@@ -1398,8 +1440,8 @@ fn footer_bar(ui: &mut Ui, area: Rect) -> Option<Action> {
                 egui::Button::new(RichText::new(text).font(theme::regular(13.0)))
                     .min_size(Vec2::new(0.0, 32.0))
             };
-            if ui.add(button("Projects folder")).clicked() {
-                action = Some(Action::OpenFolder);
+            if ui.add(button("Open Warren")).clicked() {
+                action = Some(Action::OpenWindow);
             }
             if ui.add(button("Add project")).clicked() {
                 action = Some(Action::Add);
@@ -1460,7 +1502,8 @@ impl eframe::App for App {
         self.update_tray();
         self.publish();
         self.snapshot_tick(ctx);
-        if self.visible
+        self.window(ctx);
+        if (self.visible || self.main.open)
             && self
                 .desktop_checked
                 .is_none_or(|at| at.elapsed() > Duration::from_secs(1))

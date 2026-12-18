@@ -25,11 +25,11 @@ pub struct Tray {
 
 impl Tray {
     pub fn new(requests: &Requests) -> anyhow::Result<Self> {
-        let open = MenuItem::new("Open", true, None);
+        let open = MenuItem::new("Open Warren", true, None);
         let quit = MenuItem::new("Quit Warren", true, None);
         let menu = Menu::with_items(&[&open, &PredefinedMenuItem::separator(), &quit])?;
         let commands = [
-            (open.id().clone(), Request::Show),
+            (open.id().clone(), Request::OpenWindow),
             (quit.id().clone(), Request::Quit),
         ];
         let to_app = requests.clone();

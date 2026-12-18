@@ -25,6 +25,15 @@ impl Settings {
             .unwrap_or_default()
     }
 
+    /// Writes the settings, creating the folder if needed.
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let text = toml::to_string(self).map_err(std::io::Error::other)?;
+        fs::write(path, text)
+    }
+
     /// The hotkey as written, or the default.
     pub fn hotkey_text(&self) -> String {
         self.hotkey
@@ -139,6 +148,18 @@ mod tests {
         assert!(Hotkey::parse("W").is_err());
         assert!(Hotkey::parse("Ctrl+Alt").is_err());
         assert!(Hotkey::parse("Ctrl+Esc").is_err());
+    }
+
+    #[test]
+    fn settings_survive_a_save() {
+        let dir = std::env::temp_dir().join(format!("warren-settings-{}", std::process::id()));
+        let path = dir.join("settings.toml");
+        let settings = Settings {
+            hotkey: Some("Win+Shift+Space".to_owned()),
+        };
+        assert!(settings.save(&path).is_ok());
+        assert_eq!(Settings::load(&path), settings);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
