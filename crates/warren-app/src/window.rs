@@ -42,6 +42,7 @@ enum WindowPage {
     #[default]
     Project,
     Settings,
+    Time(Box<super::time_page::TimePage>),
     Add,
     Ai(Box<AiPage>),
     Edit(Box<Editor>),
@@ -50,6 +51,8 @@ enum WindowPage {
 /// What the Settings page shows and edits, read when it opens.
 struct SettingsForm {
     hotkey: String,
+    time_tracking: bool,
+    idle_minutes: String,
     starts_with_windows: bool,
     favorites: Favorites,
     burrow: Burrow,
@@ -111,6 +114,8 @@ enum WindowAction {
     Delete,
     Dismiss,
     SaveHotkey,
+    TimeTracking(bool),
+    SaveIdle,
     StartWithWindows(bool),
     RemoveFavorite(String),
     OpenFolder,
@@ -247,6 +252,40 @@ impl App {
             }
             WindowAction::Dismiss => self.job = None,
             WindowAction::SaveHotkey => self.save_hotkey(),
+            WindowAction::TimeTracking(on) => {
+                self.change_settings(
+                    |s| s.time_tracking = Some(on),
+                    || {
+                        if on {
+                            "Warren keeps track of time.".to_owned()
+                        } else {
+                            "Time tracking is off.".to_owned()
+                        }
+                    },
+                );
+            }
+            WindowAction::SaveIdle => {
+                let text = self
+                    .main
+                    .settings
+                    .as_ref()
+                    .map(|f| f.idle_minutes.trim().to_owned())
+                    .unwrap_or_default();
+                match text.parse::<u64>() {
+                    Ok(minutes) if (1..=120).contains(&minutes) => {
+                        self.change_settings(
+                            |s| s.idle_minutes = Some(minutes),
+                            || format!("Idle time is taken back after {minutes} min."),
+                        );
+                    }
+                    _ => {
+                        if let Some(form) = &mut self.main.settings {
+                            form.note =
+                                Some(("Idle minutes are a number from 1 to 120.".to_owned(), true));
+                        }
+                    }
+                }
+            }
             WindowAction::StartWithWindows(on) => {
                 let result = system::set_start_with_windows(on);
                 if let Some(form) = &mut self.main.settings {
@@ -283,8 +322,11 @@ impl App {
     }
 
     fn settings_form(&self) -> SettingsForm {
+        let settings = Settings::load(&self.store.settings_file());
         SettingsForm {
-            hotkey: Settings::load(&self.store.settings_file()).hotkey_text(),
+            hotkey: settings.hotkey_text(),
+            time_tracking: settings.time_tracking(),
+            idle_minutes: (settings.idle_seconds() / 60).to_string(),
             starts_with_windows: system::starts_with_windows(),
             favorites: Favorites::load(&self.store.favorites_file()),
             burrow: Burrow::look(),
@@ -365,14 +407,35 @@ impl App {
         }
     }
 
+    /// Changes the settings file and says how it went on the Settings page.
+    fn change_settings(
+        &mut self,
+        change: impl FnOnce(&mut Settings),
+        done: impl FnOnce() -> String,
+    ) {
+        let file = self.store.settings_file();
+        let mut settings = Settings::load(&file);
+        change(&mut settings);
+        let note = match settings.save(&file) {
+            Ok(()) => (done(), false),
+            Err(err) => (format!("Could not save the settings: {err}"), true),
+        };
+        let settings = Settings::load(&file);
+        if let Some(form) = &mut self.main.settings {
+            form.time_tracking = settings.time_tracking();
+            form.idle_minutes = (settings.idle_seconds() / 60).to_string();
+            form.note = Some(note);
+        }
+    }
+
     fn save_hotkey(&mut self) {
         let Some(form) = &self.main.settings else {
             return;
         };
         let text = form.hotkey.trim().to_owned();
-        let settings = Settings {
-            hotkey: Some(text.clone()),
-        };
+        // Keep the other settings as they are.
+        let mut settings = Settings::load(&self.store.settings_file());
+        settings.hotkey = Some(text.clone());
         if let Some(Err(problem)) = settings.hotkey() {
             if let Some(form) = &mut self.main.settings {
                 form.note = Some((format!("{problem}."), true));
@@ -451,6 +514,11 @@ impl App {
                         .min_size(Vec2::new(150.0, 32.0));
                 if ui.add(new).clicked() {
                     action = Some(WindowAction::Page(WindowPage::Add));
+                }
+                let time = egui::Button::new(RichText::new("Time").font(theme::regular(14.0)))
+                    .min_size(Vec2::new(0.0, 32.0));
+                if ui.add(time).clicked() {
+                    action = Some(WindowAction::Page(WindowPage::Time(Box::default())));
                 }
                 let settings =
                     egui::Button::new(RichText::new("Settings").font(theme::regular(14.0)))
@@ -534,6 +602,17 @@ impl App {
         match &mut self.main.page {
             WindowPage::Project => self.project_page(ui, inner),
             WindowPage::Settings => self.settings_page(ui, inner),
+            WindowPage::Time(page) => {
+                let settings = Settings::load(&self.store.settings_file());
+                page.show(
+                    ui,
+                    inner,
+                    self.catalog.as_ref().ok(),
+                    settings.time_tracking(),
+                    settings.idle_seconds() / 60,
+                );
+                None
+            }
             WindowPage::Add => match editor::templates(ui, inner) {
                 Some(editor::Picked::Template(draft)) => Some(WindowAction::NewProject(draft)),
                 Some(editor::Picked::FromDesktop) => {
@@ -709,6 +788,31 @@ impl App {
                 {
                     action = Some(WindowAction::StartWithWindows(starts));
                 }
+
+                section(ui, "Time tracking");
+                let mut tracking = form.time_tracking;
+                if ui
+                    .checkbox(&mut tracking, "Keep track of time per project and app")
+                    .changed()
+                {
+                    action = Some(WindowAction::TimeTracking(tracking));
+                }
+                quiet(ui, "Only on this PC, in ~/.config/warren/time: project, app name and times. No window titles.");
+                ui.add_space(8.0);
+                ui.label(RichText::new("Idle minutes").font(theme::regular(14.0)));
+                ui.horizontal(|ui| {
+                    theme::field_frame().show(ui, |ui| {
+                        ui.add(
+                            TextEdit::singleline(&mut form.idle_minutes)
+                                .frame(Frame::NONE)
+                                .desired_width(60.0),
+                        );
+                    });
+                    if ui.add(tall("Save")).clicked() {
+                        action = Some(WindowAction::SaveIdle);
+                    }
+                });
+                quiet(ui, "After this long without a key press or mouse move, the idle time is taken back.");
 
                 section(ui, "Favorite programs");
                 if form.favorites.apps.is_empty() {

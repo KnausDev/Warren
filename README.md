@@ -156,6 +156,19 @@ with what it opened, and the project editor. Settings holds the hotkey,
 starting with Windows, favorite programs, connecting an AI assistant,
 Burrow SSH and the projects folder.
 
+## Time
+
+Warren keeps track of where your time goes. A project's time counts while
+its desktop is in front, and each app in it gets its own time while it has
+the focus. After 5 minutes without a key press or mouse move (change it in
+Settings), the idle stretch is taken back; a locked screen or a sleeping
+PC counts as nothing. **Time** in the main window shows a week per project
+and app.
+
+It stays on your PC, in `~/.config/warren/time/YYYY-MM.jsonl`: one line per
+stretch with the project, the app's name and the times. No window titles.
+Turn it off in Settings.
+
 ## Let AI set up projects
 
 Warren serves MCP, so Claude or Codex can create and edit projects for you

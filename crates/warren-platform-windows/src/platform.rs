@@ -59,6 +59,21 @@ impl WindowsPlatform {
         desktop.get_id().ok().map(desktop_id_text)
     }
 
+    /// The program in focus: full path, and app ID for a Store app.
+    pub fn focused_program(&self) -> Option<(String, Option<String>)> {
+        win32::focused_program()
+    }
+
+    /// Minutes local time is ahead of UTC right now.
+    pub fn utc_offset_minutes(&self) -> i32 {
+        win32::utc_offset_minutes()
+    }
+
+    /// Seconds since the last key press or mouse move.
+    pub fn idle_seconds(&self) -> u64 {
+        win32::idle_seconds()
+    }
+
     /// App windows the user sees on the desktop they are on, except
     /// Warren's own.
     pub fn windows_here(&self) -> Vec<win32::ShownWindow> {

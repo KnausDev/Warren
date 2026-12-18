@@ -15,3 +15,4 @@ pub mod hotkey;
 pub mod model;
 pub mod plan;
 pub mod state;
+pub mod time;

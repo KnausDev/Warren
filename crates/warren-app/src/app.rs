@@ -28,6 +28,8 @@ use crate::editor::{self, Draft, Editor, EditorAction};
 use crate::flyout::{self, one_line};
 use crate::programs;
 
+#[path = "time_page.rs"]
+mod time_page;
 #[path = "window.rs"]
 mod window;
 use crate::system::{self, Instance};
@@ -140,6 +142,9 @@ enum Page {
 
 struct App {
     store: Store,
+    /// Dropped last-ish with the app, which writes down the stretch in
+    /// progress.
+    time: Option<crate::time::Tracking>,
     catalog: Result<Catalog, String>,
     state: State,
     job: Option<Job>,
@@ -272,6 +277,7 @@ impl App {
         }
         let mut app = Self {
             store: default_store(snapshots.is_some()),
+            time: None,
             catalog: Ok(Catalog::new()),
             state: State::default(),
             job: None,
@@ -309,6 +315,8 @@ impl App {
         if app.snapshots.is_none() {
             watch_projects(app.store.projects_dir.clone(), app.requests.clone());
             app.start_hotkey();
+            programs::load(&cc.egui_ctx);
+            app.time = crate::time::Tracking::start(app.store.clone());
         }
         Ok(app)
     }
@@ -680,6 +688,8 @@ impl App {
                 }
             }
             Request::Quit => {
+                // Writes down the stretch in progress.
+                self.time = None;
                 self.quitting = true;
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
