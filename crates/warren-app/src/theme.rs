@@ -12,10 +12,8 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::Foundation::{BOOL, LPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMSBT_MAINWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmExtendFrameIntoClientArea,
-    DwmSetWindowAttribute,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
 };
-use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetWindowThreadProcessId, IsWindowVisible,
 };
@@ -154,18 +152,9 @@ pub fn mica(window: HWND) -> bool {
     };
     set(DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
     set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0);
-    if !set(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_MAINWINDOW.0) {
-        return false;
-    }
-    // The backdrop shows wherever the window draws nothing.
-    let margins = MARGINS {
-        cxLeftWidth: -1,
-        cxRightWidth: -1,
-        cyTopHeight: -1,
-        cyBottomHeight: -1,
-    };
-    // SAFETY: `margins` lives until the call returns.
-    unsafe { DwmExtendFrameIntoClientArea(window, &margins) }.is_ok()
+    // The window is transparent where egui draws nothing, so the
+    // backdrop shows there; the title bar stays where Windows puts it.
+    set(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_MAINWINDOW.0)
 }
 
 /// A visible window of this process other than `except`: the main

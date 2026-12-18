@@ -617,14 +617,7 @@ impl App {
         }
         let badge =
             Rect::from_center_size(row.left_center() + Vec2::new(22.0, 0.0), Vec2::splat(28.0));
-        painter.rect_filled(badge, 6.0, theme::project_color(&project.color));
-        painter.text(
-            badge.center(),
-            Align2::CENTER_CENTER,
-            &project.initials,
-            theme::bold(11.0),
-            Color32::WHITE,
-        );
+        flyout::badge(ui, badge, project, 6.0, 11.0);
         let status = self.state.status(project);
         let (mark, mark_color) = match status {
             ProjectStatus::Here => ("HERE", theme::ACCENT),
@@ -678,7 +671,7 @@ impl App {
                 None
             }
             WindowPage::Add => match editor::templates(ui, inner) {
-                Some(editor::Picked::Template(draft)) => Some(WindowAction::NewProject(draft)),
+                Some(editor::Picked::Template(draft)) => Some(WindowAction::NewProject(*draft)),
                 Some(editor::Picked::FromDesktop) => {
                     Some(WindowAction::NewProject(self.desktop_draft()))
                 }
@@ -1029,15 +1022,7 @@ fn stopped_card(ui: &mut Ui, project: &Project, busy: bool) -> Option<WindowActi
     let mut action = None;
     ui.horizontal(|ui| {
         let (badge, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
-        ui.painter()
-            .rect_filled(badge, 6.0, theme::project_color(&project.color));
-        ui.painter().text(
-            badge.center(),
-            Align2::CENTER_CENTER,
-            &project.initials,
-            theme::bold(16.0),
-            Color32::WHITE,
-        );
+        flyout::badge(ui, badge, project, 6.0, 16.0);
         ui.vertical(|ui| {
             ui.label(RichText::new(&project.name).font(theme::bold(20.0)));
             ui.label(

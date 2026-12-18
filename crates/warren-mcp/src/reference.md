@@ -14,6 +14,7 @@ virtual desktop and runs its actions in order. Leaving undoes what
 | `name` | yes | What the user sees. |
 | `initials` | no | One or two letters for the badge. Default: from the name. |
 | `color` | no | `#rrggbb`. Default: picked from the name. |
+| `icon` | no | Shown instead of the initials: a `.png` or `.ico` file, or a program whose icon to use. |
 | `own_desktop` | no | `false` opens it on the current desktop. Default `true`. |
 | `hotkey` | no | Switches to the project from any app, e.g. `"Ctrl+Alt+1"`. Only when the user asks for one. |
 | `env` | no | Environment variables for everything the project starts, here and over SSH: `{"APP_ENV": "local"}`. Names are letters, digits and `_`. Never put passwords or keys here: the file is plain text. |

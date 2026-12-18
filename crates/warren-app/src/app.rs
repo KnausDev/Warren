@@ -1401,14 +1401,7 @@ fn row(
         Pos2::new(rect.left() + 32.0, rect.center().y),
         Vec2::splat(34.0),
     );
-    painter.rect_filled(badge, 7.0, theme::project_color(&project.color));
-    painter.text(
-        badge.center(),
-        Align2::CENTER_CENTER,
-        &project.initials,
-        theme::bold(14.0),
-        Color32::WHITE,
-    );
+    flyout::badge(ui, badge, project, 7.0, 14.0);
 
     // The text stops before the buttons; what does not fit ends in "…"
     // and the whole of it shows on hover.
@@ -1665,7 +1658,7 @@ impl eframe::App for App {
                         self.go(
                             &ctx,
                             Page::Edit(Box::new(Editor::new(
-                                draft,
+                                *draft,
                                 false,
                                 self.store.favorites_file(),
                             ))),

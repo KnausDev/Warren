@@ -52,14 +52,7 @@ pub fn card(
     let (head, _) = ui.allocate_exact_size(Vec2::new(width, 48.0), Sense::hover());
     let painter = ui.painter().clone();
     let badge = Rect::from_min_size(head.left_top() + Vec2::new(0.0, 4.0), Vec2::splat(40.0));
-    painter.rect_filled(badge, 6.0, theme::project_color(&project.color));
-    painter.text(
-        badge.center(),
-        Align2::CENTER_CENTER,
-        &project.initials,
-        theme::bold(15.0),
-        Color32::WHITE,
-    );
+    self::badge(ui, badge, project, 6.0, 15.0);
     let (words, color) = match place {
         Where::Here => ("You are here", theme::GREEN),
         Where::OnItsDesktop => ("You are on its desktop", theme::ACCENT),
@@ -175,6 +168,24 @@ const ACTION_ROW: f32 = 50.0;
 const LOOSE_ROW: f32 = 36.0;
 /// Program icons in lists.
 const ICON: f32 = 20.0;
+
+/// A project's badge: its icon if it has one, else its initials on its
+/// colour. `round` makes it a circle.
+pub fn badge(ui: &Ui, rect: Rect, project: &Project, radius: f32, font: f32) {
+    let painter = ui.painter();
+    if let Some(icon) = crate::icons::project(ui.ctx(), project) {
+        draw_icon(ui, rect, &icon);
+        return;
+    }
+    painter.rect_filled(rect, radius, theme::project_color(&project.color));
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        &project.initials,
+        theme::bold(font),
+        Color32::WHITE,
+    );
+}
 
 /// Draws a program icon into `rect`.
 pub fn draw_icon(ui: &Ui, rect: Rect, icon: &egui::TextureHandle) {
@@ -473,13 +484,12 @@ pub fn chip(ui: &mut Ui, project: &Project, open: bool) -> egui::Response {
         StrokeKind::Inside,
     );
     let badge = Pos2::new(rect.left() + 4.0 + 11.0, rect.center().y);
-    painter.circle_filled(badge, 11.0, theme::project_color(&project.color));
-    painter.text(
-        badge,
-        Align2::CENTER_CENTER,
-        &project.initials,
-        theme::bold(9.5),
-        Color32::WHITE,
+    self::badge(
+        ui,
+        Rect::from_center_size(badge, Vec2::splat(22.0)),
+        project,
+        11.0,
+        9.5,
     );
     let text_left = rect.left() + 32.0;
     painter.galley(
@@ -582,14 +592,7 @@ pub fn job(ui: &mut Ui, catalog: &Catalog, job: &JobView<'_>) -> Option<JobActio
     let painter = ui.painter().clone();
     let badge = Rect::from_min_size(head.left_top() + Vec2::new(0.0, 2.0), Vec2::splat(40.0));
     if let Some(project) = target {
-        painter.rect_filled(badge, 6.0, theme::project_color(&project.color));
-        painter.text(
-            badge.center(),
-            Align2::CENTER_CENTER,
-            &project.initials,
-            theme::bold(15.0),
-            Color32::WHITE,
-        );
+        self::badge(ui, badge, project, 6.0, 15.0);
     }
     let problems: Vec<(String, String)> = job
         .steps
