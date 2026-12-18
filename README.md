@@ -11,9 +11,14 @@ and a music website. "Communication" can be chat and mail on a desktop of
 their own. Commands, containers and ports are there for developers, under
 advanced options.
 
-> Status: early development. The core (project model, config, switch
-> planner) works and is tested. The Windows tray app, virtual desktops and the
-> Command Palette extension are next.
+<p>
+  <img src="docs/images/flyout.png" alt="Warren's tray flyout: the open project, what it opened and how each part is doing" width="380">
+  <img src="docs/images/editor.png" alt="The project editor: what opens, in which order, and what happens when you leave" width="560">
+</p>
+
+> Status: early. The tray app, virtual desktops, services, health checks,
+> the MCP server and the Command Palette extension work on Windows 11. Expect
+> rough edges.
 
 ## Principles
 
