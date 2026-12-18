@@ -284,13 +284,9 @@ fn action_row(
             Some(leaving_words(step.when_leaving)),
             None,
         ),
-        Some(ActionState::Applied { .. }) if matches!(health, Some(Health::Down(_))) => (
-            theme::RED,
-            health_words(health),
-            theme::RED,
-            None,
-            None,
-        ),
+        Some(ActionState::Applied { .. }) if matches!(health, Some(Health::Down(_))) => {
+            (theme::RED, health_words(health), theme::RED, None, None)
+        }
         Some(ActionState::Applied { .. }) => (
             theme::GREEN,
             detail,
