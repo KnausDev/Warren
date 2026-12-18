@@ -167,6 +167,18 @@ pub fn card(
 
 const ACTION_ROW: f32 = 50.0;
 const LOOSE_ROW: f32 = 36.0;
+/// Program icons in lists.
+const ICON: f32 = 20.0;
+
+/// Draws a program icon into `rect`.
+pub fn draw_icon(ui: &Ui, rect: Rect, icon: &egui::TextureHandle) {
+    ui.painter().image(
+        icon.id(),
+        rect,
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+        Color32::WHITE,
+    );
+}
 
 /// Programs open on the project's desktop that the project did not open.
 /// Returns the one the user wants added to the project.
@@ -184,7 +196,15 @@ pub fn also_here(ui: &mut Ui, loose: &[Loose], busy: bool) -> Option<Loose> {
         let (row, _) = ui.allocate_exact_size(Vec2::new(width, LOOSE_ROW), Sense::hover());
         let painter = ui.painter().clone();
         let button_width = if busy { 0.0 } else { 116.0 };
-        let text_width = row.width() - button_width - 8.0;
+        if let Some(icon) = crate::icons::get(ui.ctx(), &item.program) {
+            let rect = Rect::from_center_size(
+                Pos2::new(row.left() + ICON / 2.0, row.center().y),
+                Vec2::splat(ICON),
+            );
+            draw_icon(ui, rect, &icon);
+        }
+        let left = row.left() + ICON + 10.0;
+        let text_width = row.right() - left - button_width - 8.0;
         let name = one_line(
             ui,
             &item.name,
@@ -194,7 +214,7 @@ pub fn also_here(ui: &mut Ui, loose: &[Loose], busy: bool) -> Option<Loose> {
         );
         let name_width = name.size().x;
         painter.galley(
-            Pos2::new(row.left(), row.center().y - name.size().y / 2.0),
+            Pos2::new(left, row.center().y - name.size().y / 2.0),
             name,
             theme::TEXT,
         );
@@ -209,7 +229,7 @@ pub fn also_here(ui: &mut Ui, loose: &[Loose], busy: bool) -> Option<Loose> {
             );
             painter.galley(
                 Pos2::new(
-                    row.left() + name_width + 8.0,
+                    left + name_width + 8.0,
                     row.center().y - note.size().y / 2.0,
                 ),
                 note,
@@ -282,7 +302,14 @@ fn action_row(
         (_, Some(_)) => 128.0,
         _ => 8.0,
     };
-    let text_left = row.left() + 32.0;
+    if let Some(icon) = crate::icons::for_action(ui.ctx(), &step.kind) {
+        let rect = Rect::from_center_size(
+            Pos2::new(row.left() + 42.0, row.center().y),
+            Vec2::splat(ICON),
+        );
+        draw_icon(ui, rect, &icon);
+    }
+    let text_left = row.left() + 62.0;
     let text_width = row.right() - side_width - text_left;
     let title = one_line(ui, &title, theme::regular(14.0), theme::TEXT, text_width);
     painter.galley(Pos2::new(text_left, row.top() + 7.0), title, theme::TEXT);

@@ -56,6 +56,11 @@ impl WindowsPlatform {
             .collect()
     }
 
+    /// Path of the browser that opens https links.
+    pub fn default_browser(&self) -> Option<String> {
+        default_browser()
+    }
+
     /// Something running that is likely to work against Warren, in words.
     pub fn conflicts(&self) -> Option<String> {
         let running = win32::running_programs();

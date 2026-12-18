@@ -721,7 +721,7 @@ impl Editor {
                                 );
                             }
                             for favorite in &self.sources.favorites.apps {
-                                if ui.selectable_label(false, &favorite.name).clicked() {
+                                if picker_item(ui, &favorite.name, &favorite.program).clicked() {
                                     let mut action = DraftAction::new(RawKind::App);
                                     action.main.clone_from(&favorite.program);
                                     action.args.clone_from(&favorite.arguments);
@@ -910,9 +910,8 @@ fn program_field(ui: &mut Ui, action: &mut DraftAction, width: f32, sources: &mu
                 }
                 Some(apps) => {
                     for app in apps.iter().filter(|a| matches(&a.name)) {
-                        let response = ui
-                            .selectable_label(false, &app.name)
-                            .on_hover_text(&app.program);
+                        let response =
+                            picker_item(ui, &app.name, &app.program).on_hover_text(&app.program);
                         if response.clicked() {
                             picked = Some((app.program.clone(), app.arguments.clone()));
                         }
@@ -1200,6 +1199,23 @@ pub fn templates(ui: &mut Ui, area: Rect) -> Option<Picked> {
         });
     });
     chosen
+}
+
+/// A program in the picker: its icon, once read, and its name.
+fn picker_item(ui: &mut Ui, name: &str, program: &str) -> egui::Response {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        match crate::icons::get(ui.ctx(), program) {
+            Some(icon) => {
+                ui.add(egui::Image::new((icon.id(), Vec2::splat(16.0))));
+            }
+            None => {
+                ui.add_space(16.0);
+            }
+        }
+        ui.selectable_label(false, name)
+    })
+    .inner
 }
 
 #[cfg(test)]
