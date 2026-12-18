@@ -372,6 +372,33 @@ pub fn compose_health(ps: &str) -> Health {
     }
 }
 
+/// What `HOST_CHECK` should print first, so a login banner cannot fake it.
+pub const HOST_MARK: &str = "--warren-host--";
+
+/// A quick look at another computer: can Warren reach it, and is Docker
+/// there?
+pub fn host_check_script() -> String {
+    format!(
+        "echo '{HOST_MARK}'; docker version --format \"{{{{.Server.Version}}}}\" 2>/dev/null || echo no-docker"
+    )
+}
+
+/// Words for the output of [`host_check_script`], e.g.
+/// "Connected · Docker 27.3.1".
+pub fn host_check_words(stdout: &str) -> Result<String, String> {
+    let mut lines = stdout
+        .lines()
+        .map(str::trim)
+        .skip_while(|l| *l != HOST_MARK);
+    if lines.next().is_none() {
+        return Err("it answered, but not as expected".to_owned());
+    }
+    match lines.find(|l| !l.is_empty()) {
+        Some("no-docker") | None => Ok("Connected · no Docker there".to_owned()),
+        Some(version) => Ok(format!("Connected · Docker {version}")),
+    }
+}
+
 /// Health from the HTTP status code curl printed for `url`.
 pub fn http_health(url: &str, code: &str) -> Health {
     match code.parse::<u16>() {
@@ -453,6 +480,20 @@ mod wm_tests {
             http_health("u", "000"),
             Health::Down("u does not answer".into())
         );
+    }
+
+    #[test]
+    fn host_checks_read_their_mark() {
+        assert_eq!(
+            host_check_words("Welcome!\n--warren-host--\n27.3.1\n"),
+            Ok("Connected · Docker 27.3.1".into())
+        );
+        assert_eq!(
+            host_check_words("--warren-host--\nno-docker\n"),
+            Ok("Connected · no Docker there".into())
+        );
+        assert!(host_check_words("hello").is_err());
+        assert!(host_check_script().contains("{{.Server.Version}}"));
     }
 
     #[test]

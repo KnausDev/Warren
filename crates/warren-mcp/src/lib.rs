@@ -392,7 +392,7 @@ fn burrow_tunnels() -> Value {
 }
 
 /// Host aliases from `~/.ssh/config`, without patterns like `*`.
-fn ssh_hosts() -> Vec<String> {
+pub fn ssh_hosts() -> Vec<String> {
     let Some(home) = env::var_os("USERPROFILE").or_else(|| env::var_os("HOME")) else {
         return Vec::new();
     };

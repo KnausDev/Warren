@@ -47,6 +47,11 @@ impl WindowsPlatform {
         crate::health::check(action)
     }
 
+    /// Connects to another computer and says what it found. Slow.
+    pub fn check_host(&self, host: &Host) -> Result<String, String> {
+        crate::health::check_host(host)
+    }
+
     /// The id of the desktop the user is on, in the same form as
     /// [`Platform::ensure_desktop`] returns.
     pub fn current_desktop(&self) -> Option<String> {
@@ -164,7 +169,23 @@ impl Platform for WindowsPlatform {
                     host: action.host.clone(),
                     compose_project: parse::compose_project_name(dir),
                 }];
-                crate::health::wait_for_containers(&action.host, dir)?;
+                if let Err(err) = crate::health::wait_for_containers(&action.host, dir) {
+                    // The switch records nothing for a failed action, so
+                    // stop what did start rather than leave it running
+                    // untracked. Stopped containers keep their logs.
+                    let stop = action
+                        .stop_command
+                        .as_deref()
+                        .unwrap_or("docker compose stop");
+                    let _ = run::shell(
+                        &action.host,
+                        stop,
+                        Some(dir),
+                        "stopping the containers",
+                        COMPOSE_TIMEOUT,
+                    );
+                    return Err(err);
+                }
                 resources
             }
             ActionKind::Command { run } => {

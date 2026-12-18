@@ -6,7 +6,7 @@ use eframe::egui::{
     self, Align, Align2, CentralPanel, Color32, Frame, Layout, Pos2, Rect, RichText, ScrollArea,
     Sense, Stroke, TextEdit, Ui, UiBuilder, Vec2, ViewportBuilder, ViewportCommand, ViewportId,
 };
-use warren_core::model::{Project, ProjectId};
+use warren_core::model::{Host, Project, ProjectId};
 use warren_core::plan::Catalog;
 use warren_core::state::ProjectStatus;
 use warren_ipc::burrow::{Burrow, STORE_URL};
@@ -53,8 +53,51 @@ struct SettingsForm {
     starts_with_windows: bool,
     favorites: Favorites,
     burrow: Burrow,
+    computers: Vec<Computer>,
     /// The last thing Settings did, in words, and whether it went wrong.
     note: Option<(String, bool)>,
+}
+
+/// Another computer projects can run things on.
+struct Computer {
+    /// Its alias in `~/.ssh/config`.
+    alias: String,
+    /// Names of the projects that run something there.
+    projects: Vec<String>,
+    in_config: bool,
+    /// The last test: what it found, or why it failed.
+    result: Option<Result<String, String>>,
+    testing: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+}
+
+/// SSH hosts from `~/.ssh/config` and from the projects, with the projects
+/// that use each.
+fn computers(catalog: Option<&Catalog>) -> Vec<Computer> {
+    let configured = warren_mcp::ssh_hosts();
+    let mut found: std::collections::BTreeMap<String, Vec<String>> = configured
+        .iter()
+        .map(|alias| (alias.clone(), Vec::new()))
+        .collect();
+    for project in catalog.into_iter().flat_map(|c| c.values()) {
+        for action in &project.actions {
+            if let Host::Ssh(alias) = &action.host {
+                let users = found.entry(alias.clone()).or_default();
+                if !users.contains(&project.name) {
+                    users.push(project.name.clone());
+                }
+            }
+        }
+    }
+    found
+        .into_iter()
+        .map(|(alias, projects)| Computer {
+            in_config: configured.contains(&alias),
+            alias,
+            projects,
+            result: None,
+            testing: None,
+        })
+        .collect()
 }
 
 /// What a page of the window wants done.
@@ -71,6 +114,8 @@ enum WindowAction {
     StartWithWindows(bool),
     RemoveFavorite(String),
     OpenFolder,
+    /// Connect to another computer to see that it works.
+    TestComputer(String),
     /// Add a program open on the project's desktop to the project.
     AddHere(ProjectId, super::also_here::Loose),
 }
@@ -228,6 +273,7 @@ impl App {
             WindowAction::AddHere(id, loose) => {
                 self.act_add_here(id, loose);
             }
+            WindowAction::TestComputer(alias) => self.test_computer(alias),
             WindowAction::OpenFolder => {
                 let dir = self.store.projects_dir.clone();
                 let _ = std::fs::create_dir_all(&dir);
@@ -242,6 +288,7 @@ impl App {
             starts_with_windows: system::starts_with_windows(),
             favorites: Favorites::load(&self.store.favorites_file()),
             burrow: Burrow::look(),
+            computers: computers(self.catalog.as_ref().ok()),
             note: None,
         }
     }
@@ -291,6 +338,30 @@ impl App {
     pub(super) fn check_project_keys(&mut self) {
         if project_keys(self.catalog.as_ref().ok()) != self.project_keys {
             self.start_hotkey();
+        }
+    }
+
+    /// Connects to a computer in the background; Settings shows the result.
+    fn test_computer(&mut self, alias: String) {
+        let ctx = self.requests.context();
+        let Some(form) = &mut self.main.settings else {
+            return;
+        };
+        let Some(computer) = form.computers.iter_mut().find(|c| c.alias == alias) else {
+            return;
+        };
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let host = Host::Ssh(alias);
+        let spawned = std::thread::Builder::new()
+            .name("test computer".into())
+            .spawn(move || {
+                let result = warren_platform_windows::WindowsPlatform::new().check_host(&host);
+                let _ = sender.send(result);
+                ctx.request_repaint();
+            });
+        if spawned.is_ok() {
+            computer.result = None;
+            computer.testing = Some(receiver);
         }
     }
 
@@ -665,6 +736,55 @@ impl App {
                 ui.add_space(4.0);
                 if ui.add(tall("Connect an AI assistant…")).clicked() {
                     action = Some(WindowAction::Page(WindowPage::Ai(Box::default())));
+                }
+
+                section(ui, "Computers");
+                quiet(ui, "Projects can run containers, commands and services on other computers over SSH. They come from ~/.ssh/config; Warren signs in with your SSH keys.");
+                if form.computers.is_empty() {
+                    ui.add_space(4.0);
+                    quiet(ui, "None yet. Add a Host to ~/.ssh/config to use one.");
+                }
+                for computer in &mut form.computers {
+                    if let Some(receiver) = &computer.testing
+                        && let Ok(result) = receiver.try_recv()
+                    {
+                        computer.result = Some(result);
+                        computer.testing = None;
+                    }
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&computer.alias).font(theme::bold(14.0)));
+                        if !computer.projects.is_empty() {
+                            ui.label(
+                                RichText::new(format!("used by {}", computer.projects.join(", ")))
+                                    .font(theme::regular(12.5))
+                                    .color(theme::QUIET),
+                            );
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let testing = computer.testing.is_some();
+                            let button = ui.add_enabled(!testing, tall(if testing { "Testing…" } else { "Test" }));
+                            if button.clicked() {
+                                action = Some(WindowAction::TestComputer(computer.alias.clone()));
+                            }
+                        });
+                    });
+                    if !computer.in_config {
+                        ui.label(
+                            RichText::new("Not in ~/.ssh/config, so Warren cannot reach it.")
+                                .font(theme::regular(12.5))
+                                .color(theme::RED),
+                        );
+                    }
+                    match &computer.result {
+                        Some(Ok(words)) => {
+                            ui.label(RichText::new(words).font(theme::regular(12.5)).color(theme::GREEN));
+                        }
+                        Some(Err(why)) => {
+                            ui.label(RichText::new(why).font(theme::regular(12.5)).color(theme::RED));
+                        }
+                        None => {}
+                    }
                 }
 
                 section(ui, "Tunnels");
