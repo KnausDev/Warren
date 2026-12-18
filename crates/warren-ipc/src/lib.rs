@@ -8,10 +8,19 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod burrow;
+#[cfg(windows)]
+mod burrow_client;
 #[cfg(windows)]
 mod pipe;
 #[cfg(windows)]
 pub use pipe::{Server, send, watch};
+
+/// Talking to Burrow SSH's running app.
+#[cfg(windows)]
+pub mod burrow_pipe {
+    pub use crate::burrow_client::{snapshots, switch};
+}
 
 /// What a client asks for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

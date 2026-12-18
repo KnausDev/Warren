@@ -62,6 +62,14 @@ url = "https://my-app.example.dev"
 Every action also takes `ports`, `shutdown` (`graceful` or `force`),
 `start_command` and `stop_command`. `compose` and `command` take `on`.
 
+### Tunnels
+
+A `tunnel` action switches on a tunnel of [Burrow SSH](https://github.com/KnausDev/burrow-ssh)
+by its name. The editor lists Burrow's tunnels from its `tunnels.toml`, or
+links to Burrow when it is not installed. Warren starts Burrow without its
+window if it isn't running, and with `when_leaving = "stop"` switches the
+tunnel off again.
+
 ## Try the planner
 
 ```sh

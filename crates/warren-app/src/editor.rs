@@ -10,6 +10,7 @@ use eframe::egui::{
 };
 use warren_core::config::{ConfigError, RawAction, RawKind, RawProject};
 use warren_core::model::{Project, ProjectId, Shutdown, WhenLeaving};
+use warren_ipc::burrow::{self, Burrow};
 
 use crate::theme;
 
@@ -496,6 +497,8 @@ pub struct Editor {
     /// The project is open; only edits that keep its actions in place work.
     pub open: bool,
     confirm_delete: bool,
+    /// Burrow SSH and its tunnels, for tunnel actions.
+    burrow: Burrow,
 }
 
 impl Editor {
@@ -507,6 +510,7 @@ impl Editor {
             error: None,
             open,
             confirm_delete: false,
+            burrow: Burrow::look(),
         }
     }
 
@@ -537,13 +541,14 @@ impl Editor {
         theme_card(ui, right);
         if let Some(index) = self.selected.filter(|i| *i < self.draft.actions.len()) {
             let open = self.open;
+            let burrow = &self.burrow;
             ui.scope_builder(
                 UiBuilder::new().max_rect(right.shrink2(Vec2::new(16.0, 14.0))),
                 |ui| {
                     ScrollArea::vertical()
                         .id_salt("action detail")
                         .show(ui, |ui| {
-                            action_detail(ui, &mut self.draft.actions[index], open);
+                            action_detail(ui, &mut self.draft.actions[index], open, burrow);
                         });
                 },
             );
@@ -825,6 +830,57 @@ fn field(ui: &mut Ui, value: &mut String, width: f32, hint: &str) -> egui::Respo
     )
 }
 
+/// Burrow's tunnels to pick from, or a way to get Burrow.
+fn tunnel_field(ui: &mut Ui, action: &mut DraftAction, width: f32, burrow: &Burrow) {
+    let tunnels = burrow.tunnels();
+    if tunnels.is_empty() {
+        let (_, hint) = main_label(action.kind);
+        field(ui, &mut action.main, width, hint);
+        if *burrow == Burrow::NotInstalled {
+            caption(ui, "Tunnels come from Burrow SSH, which is not installed.");
+            ui.add_space(4.0);
+            if ui.add(button("Get Burrow SSH")).clicked() {
+                open_link(burrow::STORE_URL);
+            }
+        } else {
+            caption(ui, "Burrow SSH has no tunnels yet. Add one there first.");
+        }
+        return;
+    }
+    let shown = if action.main.trim().is_empty() {
+        "Pick a tunnel".to_owned()
+    } else {
+        action.main.clone()
+    };
+    ComboBox::from_id_salt("burrow tunnel")
+        .selected_text(RichText::new(shown).font(theme::regular(14.0)))
+        .width(width)
+        .height(320.0)
+        .show_ui(ui, |ui| {
+            for tunnel in tunnels {
+                let text = format!("{}   {}", tunnel.name, tunnel.route());
+                ui.selectable_value(
+                    &mut action.main,
+                    tunnel.name.clone(),
+                    RichText::new(text).font(theme::regular(13.0)),
+                );
+            }
+        });
+    let name = action.main.trim();
+    match tunnels.iter().find(|t| t.name == name) {
+        Some(tunnel) => caption(ui, &tunnel.route()),
+        None if !name.is_empty() => {
+            caption(ui, &format!("Burrow SSH has no tunnel named “{name}”."));
+        }
+        None => {}
+    }
+}
+
+/// Opens a link with whatever Windows has for it, e.g. the Store.
+fn open_link(url: &str) {
+    let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
+}
+
 fn caption(ui: &mut Ui, text: &str) {
     ui.add_space(6.0);
     ui.label(
@@ -835,17 +891,15 @@ fn caption(ui: &mut Ui, text: &str) {
 }
 
 /// The form for one action: the essentials first, the rest under Advanced.
-fn action_detail(ui: &mut Ui, action: &mut DraftAction, open: bool) {
+fn action_detail(ui: &mut Ui, action: &mut DraftAction, open: bool, burrow: &Burrow) {
     let width = ui.available_width();
     ui.label(RichText::new(kind_label(action.kind)).font(theme::bold(15.0)));
     let (label, hint) = main_label(action.kind);
     caption(ui, label);
-    field(ui, &mut action.main, width, hint);
     if action.kind == RawKind::Tunnel {
-        caption(
-            ui,
-            "Tunnels are not supported yet; this action will be skipped with a note.",
-        );
+        tunnel_field(ui, action, width, burrow);
+    } else {
+        field(ui, &mut action.main, width, hint);
     }
 
     caption(ui, "When you switch to another project");

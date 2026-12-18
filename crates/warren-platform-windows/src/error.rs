@@ -20,6 +20,8 @@ pub enum PlatformError {
     Timeout { what: String, seconds: u64 },
     #[error("no default browser found")]
     NoBrowser,
+    #[error("tunnel: {0}")]
+    Tunnel(String),
     #[error("{0} is not supported yet")]
     Unsupported(String),
 }
