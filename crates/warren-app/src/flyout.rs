@@ -12,6 +12,7 @@ use warren_core::model::{ActionIndex, ProjectId};
 use warren_core::plan::{Catalog, Step, UndoReason};
 use warren_core::state::{ActionState, State};
 
+use crate::also_here::Loose;
 use crate::theme;
 
 /// How the project in the card relates to the desktop the user is on.
@@ -165,6 +166,75 @@ pub fn card(
 }
 
 const ACTION_ROW: f32 = 50.0;
+const LOOSE_ROW: f32 = 36.0;
+
+/// Programs open on the project's desktop that the project did not open.
+/// Returns the one the user wants added to the project.
+pub fn also_here(ui: &mut Ui, loose: &[Loose], busy: bool) -> Option<Loose> {
+    let mut picked = None;
+    ui.add_space(12.0);
+    ui.label(
+        RichText::new("Also on this desktop")
+            .font(theme::regular(12.5))
+            .color(theme::QUIET),
+    );
+    ui.add_space(2.0);
+    let width = ui.available_width();
+    for item in loose {
+        let (row, _) = ui.allocate_exact_size(Vec2::new(width, LOOSE_ROW), Sense::hover());
+        let painter = ui.painter().clone();
+        let button_width = if busy { 0.0 } else { 116.0 };
+        let text_width = row.width() - button_width - 8.0;
+        let name = one_line(
+            ui,
+            &item.name,
+            theme::regular(14.0),
+            theme::TEXT,
+            text_width,
+        );
+        let name_width = name.size().x;
+        painter.galley(
+            Pos2::new(row.left(), row.center().y - name.size().y / 2.0),
+            name,
+            theme::TEXT,
+        );
+        let rest = text_width - name_width - 8.0;
+        if rest > 60.0 {
+            let note = one_line(
+                ui,
+                "not part of the project",
+                theme::regular(12.0),
+                theme::QUIET,
+                rest,
+            );
+            painter.galley(
+                Pos2::new(
+                    row.left() + name_width + 8.0,
+                    row.center().y - note.size().y / 2.0,
+                ),
+                note,
+                theme::QUIET,
+            );
+        }
+        if !busy {
+            let rect = Rect::from_min_size(
+                Pos2::new(row.right() - 112.0, row.center().y - 14.0),
+                Vec2::new(112.0, 28.0),
+            );
+            if ui
+                .put(rect, small_button("Add to project"))
+                .on_hover_text(format!(
+                    "Open {} with this project from now on. It stays open when you leave.",
+                    item.name
+                ))
+                .clicked()
+            {
+                picked = Some(item.clone());
+            }
+        }
+    }
+    picked
+}
 
 /// One action and its state. True when the user asks to open it again.
 fn action_row(
@@ -275,7 +345,13 @@ pub fn describe(step: &ProjectAction) -> (String, String) {
             } else {
                 args.join(" ")
             };
-            (friendly_name(&name), detail)
+            // The Start menu name, when the program is one of those.
+            let known = crate::programs::installed().and_then(|apps| {
+                apps.iter()
+                    .find(|a| a.program.eq_ignore_ascii_case(program))
+                    .map(|a| a.name.clone())
+            });
+            (known.unwrap_or_else(|| friendly_name(&name)), detail)
         }
         ActionKind::Website { url } => {
             let host = url

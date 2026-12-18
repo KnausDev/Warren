@@ -46,6 +46,16 @@ impl WindowsPlatform {
         desktop.get_id().ok().map(desktop_id_text)
     }
 
+    /// App windows the user sees on the desktop they are on, except
+    /// Warren's own.
+    pub fn windows_here(&self) -> Vec<win32::ShownWindow> {
+        let me = std::process::id();
+        win32::shown_windows()
+            .into_iter()
+            .filter(|w| w.process.pid != me)
+            .collect()
+    }
+
     /// Something running that is likely to work against Warren, in words.
     pub fn conflicts(&self) -> Option<String> {
         let running = win32::running_programs();
