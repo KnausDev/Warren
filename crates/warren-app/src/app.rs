@@ -126,6 +126,9 @@ struct App {
     warning: Option<String>,
     /// The project whose desktop the user is on, and when that was checked.
     on_desktop_of: Option<ProjectId>,
+    /// The user is on a desktop that belongs to no project (like the
+    /// desktop they started on).
+    on_other_desktop: bool,
     desktop_checked: Option<Instant>,
     query: String,
     wants_focus: bool,
@@ -216,6 +219,7 @@ impl App {
             page: Page::List,
             warning: None,
             on_desktop_of: None,
+            on_other_desktop: false,
             desktop_checked: None,
             query: String::new(),
             wants_focus: false,
@@ -273,13 +277,14 @@ impl App {
     fn check_desktop(&mut self) {
         self.desktop_checked = Some(Instant::now());
         let current = WindowsPlatform::new().current_desktop();
-        self.on_desktop_of = current.and_then(|desktop| {
+        self.on_desktop_of = current.as_ref().and_then(|desktop| {
             self.state
                 .projects
                 .iter()
                 .find(|(_, record)| record.desktop.as_deref() == Some(desktop.as_str()))
                 .map(|(id, _)| id.clone())
         });
+        self.on_other_desktop = current.is_some() && self.on_desktop_of.is_none();
     }
 
     fn size(&self) -> Vec2 {
@@ -606,6 +611,10 @@ impl App {
                 self.project_name(here),
                 self.project_name(current)
             ),
+            (Some(current), None) if self.on_other_desktop => format!(
+                "On another desktop, last project {}",
+                self.project_name(current)
+            ),
             (Some(current), _) => format!("You are in {}", self.project_name(current)),
             (None, Some(here)) => format!("On {}'s desktop", self.project_name(here)),
             (None, None) => "No project open".to_owned(),
@@ -682,7 +691,11 @@ impl App {
                 for project in found {
                     let here = self.on_desktop_of.as_ref() == Some(&project.id)
                         && self.state.current.as_ref() != Some(&project.id);
-                    if let Some(a) = row(ui, project, &self.state, busy, here) {
+                    // Warren's last project, while the user looks at another
+                    // desktop: open, but not "here".
+                    let away = self.on_desktop_of.as_ref() != Some(&project.id)
+                        && (self.on_desktop_of.is_some() || self.on_other_desktop);
+                    if let Some(a) = row(ui, project, &self.state, busy, here, away) {
                         action = Some(a);
                     }
                 }
@@ -717,10 +730,14 @@ fn row(
     state: &State,
     busy: bool,
     desktop_here: bool,
+    away: bool,
 ) -> Option<Action> {
     let size = Vec2::new(ui.available_width(), ROW);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let status = state.status(project);
+    let status = match state.status(project) {
+        ProjectStatus::Here if away => ProjectStatus::Running,
+        status => status,
+    };
     let painter = ui.painter();
     if response.hovered() && !busy {
         painter.rect_filled(rect, 6.0, theme::white(18));
