@@ -63,6 +63,23 @@ url = "https://my-app.example.dev"
 Every action also takes `ports`, `shutdown` (`graceful` or `force`),
 `start_command` and `stop_command`. `compose`, `command` and `service` take `on`.
 
+### Health checks
+
+After `docker compose up -d`, Warren waits until the containers run, and
+are healthy where the compose file has a `healthcheck`. A container that
+exits or turns unhealthy fails the switch, with the last lines of its log.
+
+While a project is open, Warren checks its containers every 30 seconds,
+on the computer they run on. A `compose` or `service` action can also name
+an address that answers when it is up:
+
+```toml
+health_url = "http://localhost:8000/up"
+```
+
+A yellow dot means starting, a red one means something is down; the tray
+icon shows it too.
+
 ### Services
 
 A `service` is a command that keeps running while the project is open: a
