@@ -357,7 +357,7 @@ impl App {
             return;
         };
         let open = self.state.status(project) != ProjectStatus::Stopped;
-        let editor = Editor::new(Draft::edit(project), open);
+        let editor = Editor::new(Draft::edit(project), open, self.store.favorites_file());
         self.go(ctx, Page::Edit(Box::new(editor)));
     }
 
@@ -448,24 +448,40 @@ impl App {
             let page = match (name, first) {
                 ("add", _) => Page::Add,
                 ("ai", _) => Page::Ai(Box::default()),
-                ("editor", Some(p)) => Page::Edit(Box::new(Editor::new(Draft::edit(&p), false))),
+                ("editor", Some(p)) => Page::Edit(Box::new(Editor::new(
+                    Draft::edit(&p),
+                    false,
+                    self.store.favorites_file(),
+                ))),
                 ("editor-advanced", Some(p)) => {
                     let mut draft = Draft::edit(&p);
                     if let Some(a) = draft.actions.first_mut() {
                         a.advanced = true;
                     }
-                    Page::Edit(Box::new(Editor::new(draft, true)))
+                    Page::Edit(Box::new(Editor::new(
+                        draft,
+                        true,
+                        self.store.favorites_file(),
+                    )))
                 }
                 ("template-web-dev", _) => {
                     let draft = (editor::TEMPLATES[4].draft)();
-                    Page::Edit(Box::new(Editor::new(draft, false)))
+                    Page::Edit(Box::new(Editor::new(
+                        draft,
+                        false,
+                        self.store.favorites_file(),
+                    )))
                 }
                 ("template-tunnel", _) => {
                     let mut draft = (editor::TEMPLATES[0].draft)();
                     let mut tunnel = editor::DraftAction::new(RawKind::Tunnel);
                     tunnel.main = "db".into();
                     draft.actions.insert(0, tunnel);
-                    Page::Edit(Box::new(Editor::new(draft, false)))
+                    Page::Edit(Box::new(Editor::new(
+                        draft,
+                        false,
+                        self.store.favorites_file(),
+                    )))
                 }
                 _ => Page::List,
             };
@@ -1396,7 +1412,14 @@ impl eframe::App for App {
                 let area = ui.max_rect().shrink2(Vec2::new(18.0, 16.0));
                 match editor::templates(ui, area) {
                     Some(editor::Picked::Template(draft)) => {
-                        self.go(&ctx, Page::Edit(Box::new(Editor::new(draft, false))));
+                        self.go(
+                            &ctx,
+                            Page::Edit(Box::new(Editor::new(
+                                draft,
+                                false,
+                                self.store.favorites_file(),
+                            ))),
+                        );
                     }
                     Some(editor::Picked::Ai) => self.go(&ctx, Page::Ai(Box::default())),
                     Some(editor::Picked::Cancel) => self.go(&ctx, Page::List),

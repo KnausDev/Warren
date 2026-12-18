@@ -8,6 +8,9 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 
+mod favorites;
+pub use favorites::{FavoriteApp, Favorites};
+
 use warren_core::config::{ConfigError, RawProject, parse_project};
 use warren_core::exec::{self, Platform, Report, StepReport};
 use warren_core::model::{Project, ProjectId};
@@ -275,6 +278,14 @@ impl Store {
             self.save_state(&state)?;
         }
         Ok(state)
+    }
+
+    /// The user's favorite programs, next to the projects folder.
+    pub fn favorites_file(&self) -> PathBuf {
+        self.projects_dir
+            .parent()
+            .unwrap_or(&self.projects_dir)
+            .join("favorites.toml")
     }
 
     /// Path of a project's config file.

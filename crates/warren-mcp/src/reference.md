@@ -38,7 +38,8 @@ Every action also takes:
 - `on`: only `compose` and `command`. An SSH host alias from `~/.ssh/config` (see `list_ssh_hosts`); the command runs there.
 
 `program` is a program on PATH (for example `code`, `wt` for Windows
-Terminal, `explorer`) or a full path to an `.exe`.
+Terminal, `explorer`) or a full path to an `.exe`. Don't guess: `list_programs`
+gives the user's favorites and the installed programs with their paths.
 
 ## Example
 
@@ -79,7 +80,8 @@ The server also offers prompts, which assistants show as commands:
 ## Rules for assistants
 
 - Ask the user before replacing or deleting a project they made.
-- Use `list_ssh_hosts` and `list_burrow_tunnels` instead of guessing names.
+- Use `list_programs`, `list_ssh_hosts` and `list_burrow_tunnels` instead of guessing.
+- Prefer the user's favorite programs: they are the editor, terminal and browser the user works with.
 - Switch or stop only when the user asks. Stopping closes the project's apps.
 - A project that is open can only be saved if its actions keep the same kinds
   and hosts in the same order. Otherwise ask the user to stop it first.

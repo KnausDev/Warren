@@ -82,6 +82,7 @@ pub fn write_bundle(exe: &Path, out: &Path) -> io::Result<()> {
             { "name": "get_project", "description": "Read a project" },
             { "name": "save_project", "description": "Create or replace a project" },
             { "name": "delete_project", "description": "Delete a project (recoverable)" },
+            { "name": "list_programs", "description": "Favorite and installed programs" },
             { "name": "list_ssh_hosts", "description": "SSH host aliases" },
             { "name": "list_burrow_tunnels", "description": "Burrow SSH tunnels" },
             { "name": "workspace_status", "description": "What is open now" },

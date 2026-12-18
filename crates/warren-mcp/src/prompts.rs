@@ -23,8 +23,8 @@ const PROMPTS: [Prompt; 5] = [
             false,
         )),
         text: "Create a Warren workspace (project) for me: {}\n\n\
-               First call config_reference. Use list_ssh_hosts and list_burrow_tunnels instead of \
-               guessing names, and list_projects to avoid duplicates. If something important is \
+               First call config_reference. Use list_programs (prefer my favorites), list_ssh_hosts \
+               and list_burrow_tunnels instead of guessing names, and list_projects to avoid duplicates. If something important is \
                unclear (folders, hosts, what should close when I leave), ask me briefly. Then \
                show me the project in a few lines, save it with save_project, and tell me its id. \
                Don't switch to it unless I ask.",

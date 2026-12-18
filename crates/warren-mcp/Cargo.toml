@@ -15,5 +15,8 @@ serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+warren-platform-windows = { path = "../warren-platform-windows" }
+
 [lints]
 workspace = true

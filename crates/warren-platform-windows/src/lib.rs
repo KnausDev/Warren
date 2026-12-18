@@ -9,6 +9,8 @@ pub mod error;
 pub mod parse;
 
 #[cfg(windows)]
+pub mod apps;
+#[cfg(windows)]
 mod platform;
 #[cfg(windows)]
 mod run;
