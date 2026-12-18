@@ -109,6 +109,47 @@ impl Store {
         }
     }
 
+    /// Copies projects and state from where Warren kept them before
+    /// `~/.config/warren`, once: only while this store has no projects
+    /// folder yet. The old files stay where they are. Returns whether it
+    /// copied anything.
+    pub fn adopt(&self, old_projects: &Path, old_state: &Path) -> io::Result<bool> {
+        if self.projects_dir.exists() || !old_projects.is_dir() {
+            return Ok(false);
+        }
+        fs::create_dir_all(&self.projects_dir)?;
+        for entry in fs::read_dir(old_projects)? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|e| e == "toml")
+                && path.is_file()
+                && let Some(name) = path.file_name()
+            {
+                fs::copy(&path, self.projects_dir.join(name))?;
+            }
+        }
+        if old_state.is_file() && !self.state_file.exists() {
+            if let Some(dir) = self.state_file.parent() {
+                fs::create_dir_all(dir)?;
+            }
+            fs::copy(old_state, &self.state_file)?;
+        }
+        Ok(true)
+    }
+
+    /// [`Store::adopt`] from the folders older versions used on Windows.
+    pub fn adopt_old_locations(&self) -> io::Result<bool> {
+        let (Some(roaming), Some(local)) = (
+            std::env::var_os("APPDATA"),
+            std::env::var_os("LOCALAPPDATA"),
+        ) else {
+            return Ok(false);
+        };
+        self.adopt(
+            &Path::new(&roaming).join("Warren").join("projects"),
+            &Path::new(&local).join("Warren").join("state.json"),
+        )
+    }
+
     /// All projects. One broken file fails the whole load, so a typo never
     /// silently hides a project.
     pub fn catalog(&self) -> Result<Catalog, StoreError> {
@@ -341,6 +382,32 @@ mod tests {
             projects_dir: dir.join("projects"),
             state_file: dir.join("state").join("state.json"),
         }
+    }
+
+    #[test]
+    fn projects_move_over_from_the_old_folders_once() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let old = dir.path().join("old");
+        fs::create_dir_all(old.join("projects")).expect("old folder");
+        fs::write(
+            old.join("projects").join("my-app.toml"),
+            "name = \"My App\"\n",
+        )
+        .expect("write");
+        fs::write(old.join("projects").join("notes.txt"), "not a project").expect("write");
+        fs::write(old.join("state.json"), "{}").expect("write");
+        let store = Store {
+            projects_dir: dir.path().join("new").join("projects"),
+            state_file: dir.path().join("new").join("state.json"),
+        };
+        let adopted = store.adopt(&old.join("projects"), &old.join("state.json"));
+        assert!(adopted.expect("copied"));
+        assert!(store.projects_dir.join("my-app.toml").is_file());
+        assert!(!store.projects_dir.join("notes.txt").exists());
+        assert!(store.state_file.is_file());
+        // The second time the new folder exists, so nothing happens.
+        let again = store.adopt(&old.join("projects"), &old.join("state.json"));
+        assert!(!again.expect("checked"));
     }
 
     #[test]

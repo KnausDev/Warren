@@ -239,7 +239,7 @@ impl App {
             let _ = std::fs::write(file, exe.to_string_lossy().as_bytes());
         }
         let mut app = Self {
-            store: Store::default_locations(),
+            store: default_store(snapshots.is_some()),
             catalog: Ok(Catalog::new()),
             state: State::default(),
             job: None,
@@ -1004,6 +1004,16 @@ fn demo_job(name: &str) -> Option<Job> {
         result: (!running).then_some(Ok(())),
         inbox,
     })
+}
+
+/// Where the projects are. Versions before 0.2 kept them in AppData; they
+/// are copied over once.
+fn default_store(snapshots: bool) -> Store {
+    let store = Store::default_locations();
+    if !snapshots && std::env::var_os("WARREN_DIR").is_none() {
+        let _ = store.adopt_old_locations();
+    }
+    store
 }
 
 /// Takes commands from the Command Palette extension.
