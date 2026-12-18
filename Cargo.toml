@@ -8,6 +8,7 @@ members = [
     "crates/warren-cli",
     "crates/warren-app",
     "crates/warren-command-palette",
+    "crates/warren-mcp",
     "crates/warren-spike",
 ]
 

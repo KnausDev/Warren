@@ -1,0 +1,72 @@
+# Warren project files
+
+A project is one TOML file in Warren's projects folder. The file name is the
+project id (`my-app.toml` -> `my-app`). Switching to a project opens its own
+virtual desktop and runs its actions in order. Leaving undoes what
+`when_leaving` says.
+
+`save_project` takes the same fields as JSON: `{"name": "...", "actions": [...]}`.
+
+## Project
+
+| field | required | meaning |
+|---|---|---|
+| `name` | yes | What the user sees. |
+| `initials` | no | One or two letters for the badge. Default: from the name. |
+| `color` | no | `#rrggbb`. Default: picked from the name. |
+| `own_desktop` | no | `false` opens it on the current desktop. Default `true`. |
+| `actions` | no | What opens, in this order. |
+
+## Actions
+
+| kind | fields | when_leaving |
+|---|---|---|
+| `app` | `program`, `args` (list) | `keep`, `close` |
+| `website` | `url` (opens a new browser window) | `keep`, `close` |
+| `steam_game` | `app_id` (number) | `keep`, `close` |
+| `open` | `path` (file or folder, default app) | `keep`, `close` |
+| `tunnel` | `tunnel` (a Burrow SSH tunnel name, see `list_burrow_tunnels`) | `keep`, `stop` |
+| `compose` | `dir` (Docker Compose folder) | `keep`, `stop`, `remove` |
+| `command` | `run` (shell command that finishes) | `keep`, `stop` |
+
+Every action also takes:
+
+- `when_leaving`: default `keep`.
+- `ports`: ports that must be free first. Warren stops the project that holds them.
+- `shutdown`: `graceful` (default) or `force` (end the app after 5 s if Warren started it).
+- `start_command`, `stop_command`: replace the default command (`compose`: `docker compose up -d` / `stop` / `down`; `command`: `stop_command` runs on leaving with `stop`).
+- `on`: only `compose` and `command`. An SSH host alias from `~/.ssh/config` (see `list_ssh_hosts`); the command runs there.
+
+`program` is a program on PATH (for example `code`, `wt` for Windows
+Terminal, `explorer`) or a full path to an `.exe`.
+
+## Example
+
+```toml
+name = "My App"
+color = "#c2410c"
+
+[[actions]]
+kind = "compose"
+dir = "~/src/my-app"
+on = "devbox"
+ports = [5432, 8000]
+when_leaving = "stop"
+
+[[actions]]
+kind = "app"
+program = "zed"
+args = ["ssh://devbox/~/src/my-app"]
+
+[[actions]]
+kind = "website"
+url = "https://my-app.example.dev"
+when_leaving = "close"
+```
+
+## Rules for assistants
+
+- Ask the user before replacing or deleting a project they made.
+- Use `list_ssh_hosts` and `list_burrow_tunnels` instead of guessing names.
+- A project that is open can only be saved if its actions keep the same kinds
+  and hosts in the same order. Otherwise ask the user to stop it first.

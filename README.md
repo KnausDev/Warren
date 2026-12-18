@@ -70,6 +70,19 @@ links to Burrow when it is not installed. Warren starts Burrow without its
 window if it isn't running, and with `when_leaving = "stop"` switches the
 tunnel off again.
 
+## Let AI set up projects
+
+Warren serves MCP, so Claude or Codex can create and edit projects for you
+with the same checks as the editor. In the app: **Add project → Let AI set it
+up…**, then **Add Warren** next to your assistant. Or by hand:
+
+```sh
+claude mcp add --scope user warren -- "C:\path\to\warren-app.exe" --mcp
+codex mcp add warren -- "C:\path\to\warren-app.exe" --mcp
+```
+
+The `warren` command line serves the same with `warren mcp`.
+
 ## Try the planner
 
 ```sh

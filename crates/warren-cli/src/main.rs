@@ -50,6 +50,8 @@ enum Command {
     Switch(RunArgs),
     /// Stop a project: undo everything Warren opened for it.
     Stop(RunArgs),
+    /// Serve MCP on stdin/stdout, so AI assistants can set up projects.
+    Mcp,
 }
 
 #[derive(clap::Args)]
@@ -92,6 +94,13 @@ fn run(cli: &Cli) -> Result<ExitCode> {
         projects_dir: cli.projects.clone().unwrap_or(defaults.projects_dir),
         state_file: cli.state_file.clone().unwrap_or(defaults.state_file),
     };
+    if let Command::Mcp = cli.command {
+        // Before loading the catalog: a broken file is something the
+        // assistant should be able to see and fix.
+        let stdin = std::io::stdin().lock();
+        warren_mcp::serve(&store, stdin, std::io::stdout().lock())?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let catalog = store.catalog()?;
     match &cli.command {
         Command::Validate => {
@@ -105,6 +114,8 @@ fn run(cli: &Cli) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        // Served above.
+        Command::Mcp => Ok(ExitCode::SUCCESS),
         Command::Status => {
             print_status(&catalog, &store.state()?);
             Ok(ExitCode::SUCCESS)
