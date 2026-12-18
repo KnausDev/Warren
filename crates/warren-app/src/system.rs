@@ -11,12 +11,15 @@ use windows::Win32::Foundation::{
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
 };
+use windows::Win32::System::Registry::{
+    HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW,
+};
 use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForSingleObject};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, GetCursorPos, MB_ICONERROR, MB_OK, MessageBoxW,
 };
-use windows::core::{HSTRING, w};
+use windows::core::{HSTRING, PCWSTR, w};
 
 pub fn show_error(message: &str) {
     // SAFETY: both strings live until the call returns.
@@ -121,4 +124,55 @@ pub fn place(size: (f32, f32), margin: f32, around: Option<(i32, i32)>) -> Optio
 /// too long, the beginning stays visible.
 fn fit(start: i32, length: i32, low: i32, high: i32) -> i32 {
     start.min(high - length).max(low)
+}
+
+const RUN_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
+const RUN_VALUE: PCWSTR = w!("Warren Workspaces");
+
+/// Whether Windows starts Warren when the user signs in.
+pub fn starts_with_windows() -> bool {
+    // SAFETY: only asks whether the value exists; no buffers.
+    unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            RUN_KEY,
+            RUN_VALUE,
+            RRF_RT_REG_SZ,
+            None,
+            None,
+            None,
+        )
+    }
+    .is_ok()
+}
+
+/// Makes Windows start this Warren (hidden, in the tray) when the user
+/// signs in, or stops it.
+pub fn set_start_with_windows(on: bool) -> Result<(), String> {
+    let result = if on {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let command = format!("\"{}\"", exe.display());
+        let wide: Vec<u16> = command.encode_utf16().chain([0]).collect();
+        // SAFETY: `wide` is a NUL-terminated UTF-16 string that outlives
+        // the call; the size passed is its size in bytes.
+        unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                RUN_KEY,
+                RUN_VALUE,
+                REG_SZ.0,
+                Some(wide.as_ptr().cast()),
+                (wide.len() * 2) as u32,
+            )
+        }
+    } else {
+        // SAFETY: plain call with static strings.
+        unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_VALUE) }
+    };
+    match result.ok() {
+        Ok(()) => Ok(()),
+        // Turning off what was not on.
+        Err(_) if !on && !starts_with_windows() => Ok(()),
+        Err(err) => Err(err.message()),
+    }
 }
