@@ -18,6 +18,8 @@ mod editor;
 #[cfg(windows)]
 mod flyout;
 #[cfg(windows)]
+mod health;
+#[cfg(windows)]
 mod hotkey;
 #[cfg(windows)]
 mod icons;

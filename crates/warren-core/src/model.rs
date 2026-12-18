@@ -106,6 +106,8 @@ pub struct Action {
     pub ports: Vec<u16>,
     pub start_command: Option<String>,
     pub stop_command: Option<String>,
+    /// A web address that answers when the action is up.
+    pub health_url: Option<String>,
 }
 
 /// What an action opens or starts.

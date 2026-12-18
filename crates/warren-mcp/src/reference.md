@@ -37,7 +37,8 @@ Every action also takes:
 - `ports`: ports that must be free first. Warren stops the project that holds them.
 - `shutdown`: `graceful` (default) or `force` (end the app after 5 s if Warren started it).
 - `start_command`, `stop_command`: replace the default command (`compose`: `docker compose up -d` / `stop` / `down`; `command`: `stop_command` runs on leaving with `stop`). A `service` needs no stop command: `stop` ends it and everything it started.
-- `on`: only `compose`, `command` and `service`. An SSH host alias from `~/.ssh/config` (see `list_ssh_hosts`); the command runs there.
+- `on`: only `compose`, `command` and `service`.
+- `health_url`: only `compose` and `service`. An address that answers (HTTP 2xx/3xx) when it is up, e.g. `http://localhost:8000/up`, checked every 30 s on the computer the action runs on. `compose` is also checked with `docker compose ps` without it. An SSH host alias from `~/.ssh/config` (see `list_ssh_hosts`); the command runs there.
 
 `program` is a program on PATH (for example `code`, `wt` for Windows
 Terminal, `explorer`) or a full path to an `.exe`. Don't guess: `list_programs`

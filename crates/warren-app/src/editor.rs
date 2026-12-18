@@ -38,6 +38,7 @@ pub struct DraftAction {
     pub ports: String,
     pub start_command: String,
     pub stop_command: String,
+    pub health_url: String,
     pub advanced: bool,
 }
 
@@ -59,6 +60,7 @@ impl DraftAction {
             ports: String::new(),
             start_command: String::new(),
             stop_command: String::new(),
+            health_url: String::new(),
             advanced: false,
         }
     }
@@ -101,6 +103,7 @@ impl DraftAction {
                 .join(", "),
             start_command: raw.start_command.clone().unwrap_or_default(),
             stop_command: raw.stop_command.clone().unwrap_or_default(),
+            health_url: raw.health_url.clone().unwrap_or_default(),
             advanced: false,
         };
         Self {
@@ -115,7 +118,8 @@ impl DraftAction {
             && self.on.trim().is_empty()
             && self.ports.trim().is_empty()
             && self.start_command.trim().is_empty()
-            && self.stop_command.trim().is_empty())
+            && self.stop_command.trim().is_empty()
+            && self.health_url.trim().is_empty())
     }
 
     fn to_raw(&self) -> Result<RawAction, String> {
@@ -161,6 +165,9 @@ impl DraftAction {
             .collect::<Result<_, _>>()?;
         raw.start_command = some(&self.start_command);
         raw.stop_command = some(&self.stop_command);
+        if has_health_url(self.kind) {
+            raw.health_url = some(&self.health_url);
+        }
         Ok(raw)
     }
 
@@ -324,6 +331,11 @@ fn shows_shutdown(kind: RawKind) -> bool {
 
 fn runs_elsewhere(kind: RawKind) -> bool {
     matches!(kind, RawKind::Compose | RawKind::Command | RawKind::Service)
+}
+
+/// Kinds that can name a web address to check.
+fn has_health_url(kind: RawKind) -> bool {
+    matches!(kind, RawKind::Compose | RawKind::Service)
 }
 
 /// Kinds with a stop command of their own. A service is stopped by ending it.
@@ -1182,6 +1194,18 @@ fn action_detail(ui: &mut Ui, action: &mut DraftAction, open: bool, sources: &mu
             &mut action.start_command,
             width,
             "./vendor/bin/sail up -d",
+        );
+    }
+    if has_health_url(action.kind) {
+        caption(
+            ui,
+            "Address that answers when it is up (checked every 30 s)",
+        );
+        field(
+            ui,
+            &mut action.health_url,
+            width,
+            "http://localhost:8000/up",
         );
     }
     if has_stop_command(action.kind) {

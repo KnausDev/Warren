@@ -563,7 +563,7 @@ impl App {
                     return;
                 }
                 let place = self.place_of(&project.id);
-                action = match flyout::card(ui, project, &self.state, place, busy) {
+                action = match flyout::card(ui, project, &self.state, place, busy, &self.health) {
                     Some(flyout::CardAction::Switch) => {
                         Some(WindowAction::Run(project.id.clone(), Mode::Switch))
                     }
