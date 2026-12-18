@@ -367,9 +367,15 @@ impl App {
     fn place_of(&self, id: &ProjectId) -> flyout::Where {
         let on_its_desktop = self.on_desktop_of.as_ref() == Some(id);
         let current = self.state.current.as_ref() == Some(id);
+        let shares_desktop = self
+            .state
+            .project(id)
+            .is_some_and(|record| record.desktop.is_none());
         match (on_its_desktop, current) {
             (true, true) => flyout::Where::Here,
             (true, false) => flyout::Where::OnItsDesktop,
+            // A project without a desktop of its own is wherever the user is.
+            (false, true) if shares_desktop => flyout::Where::Here,
             // Without knowing the desktop, trust Warren's record.
             (false, _) if self.on_other_desktop => flyout::Where::Away,
             (false, true) => flyout::Where::Here,
