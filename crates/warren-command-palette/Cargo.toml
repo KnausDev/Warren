@@ -20,8 +20,8 @@ path = "src/main.rs"
 warren-ipc = { path = "../warren-ipc" }
 
 [target.'cfg(windows)'.dependencies]
+anyhow.workspace = true
 warren-store = { path = "../warren-store" }
-warren-core = { path = "../warren-core" }
 # The versions the generated bindings are for, see build.rs.
 windows-collections = "0.3"
 windows-core = "0.62"

@@ -137,7 +137,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
  "x11rb",
 ]
 
@@ -3025,6 +3025,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "warren-command-palette"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "warren-ipc",
+ "warren-store",
+ "windows 0.62.2",
+ "windows-bindgen",
+ "windows-collections",
+ "windows-core 0.62.2",
+ "windows-future",
+]
+
+[[package]]
 name = "warren-core"
 version = "0.1.0"
 dependencies = [
@@ -3313,6 +3327,17 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-future",
  "windows-numerics",
+]
+
+[[package]]
+name = "windows-bindgen"
+version = "0.66.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "81b7ec123a4eadd44d1f44f76804316b477b2537abed9a2ab950b3c54afa1fcf"
+dependencies = [
+ "serde",
+ "serde_json",
+ "windows-threading",
 ]
 
 [[package]]
