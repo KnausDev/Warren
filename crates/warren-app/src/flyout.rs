@@ -406,7 +406,7 @@ pub fn job(ui: &mut Ui, catalog: &Catalog, job: &JobView<'_>) -> Option<JobActio
     let width = ui.available_width();
 
     // Head: badge and what is happening.
-    let (head, _) = ui.allocate_exact_size(Vec2::new(width, 44.0), Sense::hover());
+    let (head, _) = ui.allocate_exact_size(Vec2::new(width, 48.0), Sense::hover());
     let painter = ui.painter().clone();
     let badge = Rect::from_min_size(head.left_top() + Vec2::new(0.0, 2.0), Vec2::splat(40.0));
     if let Some(project) = target {
@@ -434,40 +434,46 @@ pub fn job(ui: &mut Ui, catalog: &Catalog, job: &JobView<'_>) -> Option<JobActio
                 .map(|e| ("Warren could not finish".to_owned(), e.to_owned())),
         )
         .collect();
-    let verb = match (job.running, job.stopping, problems.is_empty()) {
-        (true, false, _) => "Switching to",
-        (true, true, _) => "Stopping",
-        (false, false, true) => "You are in",
-        (false, true, true) => "Stopped",
-        (false, false, false) => "Opened with problems:",
-        (false, true, false) => "Stopped with problems:",
+    let target_name = name(job.target);
+    let (title, subtitle, color) = match (job.running, job.stopping, problems.is_empty()) {
+        (true, false, _) => (
+            format!("Switching to {target_name}"),
+            "One moment…",
+            theme::QUIET,
+        ),
+        (true, true, _) => (
+            format!("Stopping {target_name}"),
+            "One moment…",
+            theme::QUIET,
+        ),
+        (false, _, true) => (target_name, "Done", theme::GREEN),
+        (false, false, false) => (
+            format!("{target_name} needs attention"),
+            "Opened, but not everything",
+            theme::YELLOW,
+        ),
+        (false, true, false) => (
+            format!("{target_name} needs attention"),
+            "Stopped, but not everything",
+            theme::YELLOW,
+        ),
     };
-    let leaving = job.steps.iter().find_map(|r| match &r.step {
-        Step::Undo {
-            project,
-            reason: UndoReason::Leaving,
-            ..
-        } if project != job.target => Some(project.clone()),
-        _ => None,
-    });
     let text_left = badge.right() + 12.0;
     let title = one_line(
         ui,
-        &format!("{verb} {}", name(job.target)),
+        &title,
         theme::bold(15.0),
         theme::TEXT,
         head.right() - text_left - 24.0,
     );
-    painter.galley(Pos2::new(text_left, head.top() + 3.0), title, theme::TEXT);
-    if let Some(left) = &leaving {
-        painter.text(
-            Pos2::new(text_left, head.top() + 32.0),
-            Align2::LEFT_CENTER,
-            format!("leaving {}", name(left)),
-            theme::regular(12.5),
-            theme::QUIET,
-        );
-    }
+    painter.galley(Pos2::new(text_left, head.top() + 2.0), title, theme::TEXT);
+    painter.text(
+        Pos2::new(text_left, head.top() + 32.0),
+        Align2::LEFT_CENTER,
+        subtitle,
+        theme::regular(12.5),
+        color,
+    );
     if job.running {
         let spinner = Rect::from_center_size(
             Pos2::new(head.right() - 10.0, head.top() + 14.0),
@@ -480,9 +486,10 @@ pub fn job(ui: &mut Ui, catalog: &Catalog, job: &JobView<'_>) -> Option<JobActio
     }
     ui.add_space(8.0);
 
-    // Steps, in two groups.
+    // While running, the steps in two groups; afterwards only problems count.
     let mut group: Option<bool> = None;
-    for report in job.steps {
+    let steps = if job.running { job.steps } else { &[] };
+    for report in steps {
         let Some(project) = step_project(&report.step) else {
             continue;
         };
@@ -503,19 +510,11 @@ pub fn job(ui: &mut Ui, catalog: &Catalog, job: &JobView<'_>) -> Option<JobActio
                     .color(theme::QUIET),
             );
         }
-        let (mark, color) = match &report.outcome {
-            Outcome::Done => ("✓", theme::GREEN),
-            Outcome::Skipped(_) => ("–", theme::GRAY),
-            Outcome::Blocked(_) => ("!", theme::YELLOW),
-            Outcome::Failed(_) => ("✕", theme::RED),
-        };
         let (line, _) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::hover());
-        painter.text(
+        mark(
+            &painter,
             Pos2::new(line.left() + 8.0, line.center().y),
-            Align2::CENTER_CENTER,
-            mark,
-            theme::bold(13.0),
-            color,
+            &report.outcome,
         );
         let words = one_line(
             ui,
@@ -535,7 +534,6 @@ pub fn job(ui: &mut Ui, catalog: &Catalog, job: &JobView<'_>) -> Option<JobActio
     }
 
     // What went wrong, and what to do.
-    ui.add_space(12.0);
     for (title, why) in &problems {
         egui::Frame::new()
             .fill(Color32::from_rgba_unmultiplied(252, 225, 0, 18))
@@ -567,17 +565,60 @@ pub fn job(ui: &mut Ui, catalog: &Catalog, job: &JobView<'_>) -> Option<JobActio
     }
     let mut action = None;
     ui.horizontal(|ui| {
-        if ui.add(accent_button("Try again")).clicked() {
+        let tall = Vec2::new(0.0, 32.0);
+        if ui.add(accent_button("Try again").min_size(tall)).clicked() {
             action = Some(JobAction::TryAgain);
         }
-        if ui.add(button("Edit project")).clicked() {
+        if ui.add(button("Edit project").min_size(tall)).clicked() {
             action = Some(JobAction::Edit);
         }
-        if ui.add(button("OK")).clicked() {
+        if ui.add(button("OK").min_size(tall)).clicked() {
             action = Some(JobAction::Dismiss);
         }
     });
     action
+}
+
+/// A check mark, dash, "!" or cross, drawn: Segoe UI has no check mark.
+fn mark(painter: &egui::Painter, at: Pos2, outcome: &Outcome) {
+    let line = |color| Stroke::new(1.8, color);
+    match outcome {
+        Outcome::Done => {
+            painter.line(
+                vec![
+                    at + Vec2::new(-5.0, 0.0),
+                    at + Vec2::new(-1.5, 3.5),
+                    at + Vec2::new(5.0, -4.0),
+                ],
+                line(theme::GREEN),
+            );
+        }
+        Outcome::Skipped(_) => {
+            painter.line_segment(
+                [at + Vec2::new(-4.0, 0.0), at + Vec2::new(4.0, 0.0)],
+                line(theme::GRAY),
+            );
+        }
+        Outcome::Blocked(_) => {
+            painter.text(
+                at,
+                Align2::CENTER_CENTER,
+                "!",
+                theme::bold(14.0),
+                theme::YELLOW,
+            );
+        }
+        Outcome::Failed(_) => {
+            painter.line_segment(
+                [at + Vec2::new(-4.0, -4.0), at + Vec2::new(4.0, 4.0)],
+                line(theme::RED),
+            );
+            painter.line_segment(
+                [at + Vec2::new(-4.0, 4.0), at + Vec2::new(4.0, -4.0)],
+                line(theme::RED),
+            );
+        }
+    }
 }
 
 fn step_project(step: &Step) -> Option<&ProjectId> {
