@@ -160,14 +160,20 @@ pub struct Listener {
     pub process_name: String,
     /// Set when the port is published by a Docker Compose container.
     pub compose_project: Option<String>,
+    /// The processes that started it, parent first. A service started as
+    /// `cmd /C npm run dev` listens from `node`, two levels down from the
+    /// process Warren recorded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ancestors: Vec<ProcessIdentity>,
 }
 
 impl Listener {
     fn is_from(&self, resource: &Resource) -> bool {
         match resource {
-            Resource::Process { process, .. } | Resource::Window { process, .. } => {
-                *process == self.process
+            Resource::Process { process, .. } => {
+                *process == self.process || self.ancestors.contains(process)
             }
+            Resource::Window { process, .. } => *process == self.process,
             Resource::Compose {
                 compose_project, ..
             } => self.compose_project.as_deref() == Some(compose_project.as_str()),
@@ -187,5 +193,43 @@ pub struct World {
 impl World {
     pub fn listener(&self, host: &Host, port: u16) -> Option<&Listener> {
         self.ports.get(host).and_then(|ports| ports.get(&port))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(pid: u32) -> ProcessIdentity {
+        ProcessIdentity { pid, started: 1 }
+    }
+
+    #[test]
+    fn a_port_opened_by_a_child_of_a_service_belongs_to_it() {
+        let project = ProjectId::new("my-app").expect("a valid id");
+        let mut record = ProjectState::default();
+        record.actions.insert(
+            ActionIndex(0),
+            ActionState::Applied {
+                resources: vec![Resource::Process {
+                    host: Host::Local,
+                    process: id(10),
+                }],
+            },
+        );
+        let mut state = State::default();
+        state.projects.insert(project.clone(), record);
+
+        let node = |ancestors| Listener {
+            process: id(30),
+            process_name: "node.exe".into(),
+            compose_project: None,
+            ancestors,
+        };
+        assert_eq!(
+            state.owner_of(&node(vec![id(20), id(10)])),
+            Some((&project, ActionIndex(0)))
+        );
+        assert_eq!(state.owner_of(&node(vec![id(20)])), None);
     }
 }

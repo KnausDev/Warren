@@ -109,6 +109,7 @@ fn compose_listener(project: &str) -> Listener {
         },
         process_name: "docker-proxy".into(),
         compose_project: Some(project.into()),
+        ancestors: Vec::new(),
     }
 }
 
@@ -238,6 +239,7 @@ fn port_held_by_a_foreign_process_blocks_the_action_and_stops_nothing() {
         },
         process_name: "postgres".into(),
         compose_project: None,
+        ancestors: Vec::new(),
     });
     let plan = plan_switch(&id("my-app"), &catalog(), &State::default(), &world).expect("plan");
     assert!(plan.is_blocked());
@@ -286,6 +288,7 @@ fn reused_pid_is_not_mistaken_for_a_warren_process() {
         },
         process_name: "postgres".into(),
         compose_project: None,
+        ancestors: Vec::new(),
     });
     let plan = plan_switch(&id("my-app"), &catalog(), &state, &world).expect("plan");
     assert!(plan.is_blocked());

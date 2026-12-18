@@ -91,6 +91,7 @@ fn arb_world() -> impl Strategy<Value = World> {
                 process: ProcessIdentity { pid, started },
                 process_name: "proc".into(),
                 compose_project: compose.map(|i| ["alpha", "beta", "gamma", "foreign"][i].into()),
+                ancestors: Vec::new(),
             }
         });
     proptest::collection::btree_map(
