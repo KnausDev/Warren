@@ -83,6 +83,11 @@ codex mcp add warren -- "C:\path\to\warren-app.exe" --mcp
 
 The `warren` command line serves the same with `warren mcp`.
 
+Besides tools, the server offers commands (MCP prompts): `create-workspace`,
+`edit-workspace`, `start-workspace`, `stop-workspace` and `workspaces`. Claude
+Code lists them as `/mcp__warren__start-workspace` etc.; Claude Desktop lists
+them too.
+
 ## Try the planner
 
 ```sh

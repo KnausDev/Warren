@@ -153,3 +153,41 @@ fn serves_lines_over_stdio() -> io::Result<()> {
     assert!(lines[1].contains("-32700"));
     Ok(())
 }
+
+#[test]
+fn prompts_become_commands() {
+    let dir = temp("prompts");
+    let store = store(&dir);
+    let reply = handle(
+        &store,
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": "prompts/list" }),
+    )
+    .unwrap_or_default();
+    let names: Vec<&str> = reply["result"]["prompts"]
+        .as_array()
+        .map(|p| p.iter().filter_map(|p| p["name"].as_str()).collect())
+        .unwrap_or_default();
+    assert!(names.contains(&"create-workspace") && names.contains(&"start-workspace"));
+
+    let reply = handle(
+        &store,
+        &json!({ "jsonrpc": "2.0", "id": 2, "method": "prompts/get",
+                 "params": { "name": "start-workspace", "arguments": { "workspace": "My App" } } }),
+    )
+    .unwrap_or_default();
+    let text = reply["result"]["messages"][0]["content"]["text"]
+        .as_str()
+        .unwrap_or("");
+    assert!(
+        text.contains("\"My App\"") && text.contains("switch_project"),
+        "{text}"
+    );
+
+    let reply = handle(
+        &store,
+        &json!({ "jsonrpc": "2.0", "id": 3, "method": "prompts/get",
+                 "params": { "name": "start-workspace", "arguments": {} } }),
+    )
+    .unwrap_or_default();
+    assert_eq!(reply["error"]["code"], -32602);
+}

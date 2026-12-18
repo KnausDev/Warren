@@ -21,6 +21,7 @@ use warren_store::Store;
 pub mod connect;
 #[cfg(windows)]
 mod live;
+mod prompts;
 
 /// The MCP version this server was written against.
 const PROTOCOL: &str = "2025-06-18";
@@ -64,12 +65,14 @@ pub fn handle(store: &Store, message: &Value) -> Option<Value> {
                 .and_then(Value::as_str)
                 .filter(|v| KNOWN_PROTOCOLS.contains(v))
                 .unwrap_or(PROTOCOL),
-            "capabilities": { "tools": {} },
+            "capabilities": { "tools": {}, "prompts": {} },
             "serverInfo": { "name": "warren", "title": "Warren Workspaces", "version": env!("CARGO_PKG_VERSION") },
             "instructions": INSTRUCTIONS,
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({ "tools": tools() })),
+        "prompts/list" => Ok(prompts::list()),
+        "prompts/get" => prompts::get(&params).map_err(|text| (-32602, text)),
         "tools/call" => Ok(call(store, &params)),
         _ => Err((-32601, format!("unknown method `{method}`"))),
     };
