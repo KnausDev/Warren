@@ -73,14 +73,21 @@ tunnel off again.
 ## Hotkey
 
 Press **Ctrl+Alt+W** anywhere to open Warren at the mouse pointer. Pick
-another key in `~/.config/warren/settings.toml`:
+another key in Settings, or in `~/.config/warren/settings.toml`:
 
 ```toml
 hotkey = "Win+Shift+Space"   # or "" to turn it off
 ```
 
-Warren reads it when it starts. If another app already owns the keys,
-Warren says so at the top of its window.
+If another app already owns the keys, Warren says so.
+
+## Main window and Settings
+
+**Open Warren** in the tray menu or the flyout (or starting Warren again)
+opens the main window: every project, open ones first, the chosen one
+with what it opened, and the project editor. Settings holds the hotkey,
+starting with Windows, favorite programs, connecting an AI assistant,
+Burrow SSH and the projects folder.
 
 ## Let AI set up projects
 

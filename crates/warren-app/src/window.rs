@@ -31,6 +31,8 @@ pub struct MainWindow {
     search: String,
     /// The Settings page's form.
     settings: Option<SettingsForm>,
+    /// The AI page was opened from Add project, not from Settings.
+    ai_from_add: bool,
 }
 
 #[derive(Default)]
@@ -152,6 +154,9 @@ impl App {
                 self.main.page = WindowPage::Edit(Box::new(editor));
             }
             WindowAction::Page(page) => {
+                if matches!(page, WindowPage::Ai(_)) {
+                    self.main.ai_from_add = matches!(self.main.page, WindowPage::Add);
+                }
                 if matches!(page, WindowPage::Settings) {
                     self.main.settings = Some(self.settings_form());
                 }
@@ -428,9 +433,14 @@ impl App {
             },
             WindowPage::Ai(page) => {
                 let exe = std::env::current_exe().ok();
+                let back = if self.main.ai_from_add {
+                    WindowPage::Add
+                } else {
+                    WindowPage::Settings
+                };
                 match page.show(ui, inner, exe.as_deref()) {
-                    Some(AiAction::Back) => Some(WindowAction::Page(WindowPage::Settings)),
-                    None if escape => Some(WindowAction::Page(WindowPage::Settings)),
+                    Some(AiAction::Back) => Some(WindowAction::Page(back)),
+                    None if escape => Some(WindowAction::Page(back)),
                     None => None,
                 }
             }
@@ -568,7 +578,7 @@ impl App {
                                 .desired_width(220.0),
                         );
                     });
-                    if ui.button("Save").clicked() {
+                    if ui.add(tall("Save")).clicked() {
                         action = Some(WindowAction::SaveHotkey);
                     }
                 });
@@ -591,12 +601,7 @@ impl App {
                 }
                 for app in &form.favorites.apps {
                     ui.horizontal(|ui| {
-                        match icons::get(ui.ctx(), &app.program) {
-                            Some(icon) => {
-                                ui.add(egui::Image::new((icon.id(), Vec2::splat(20.0))));
-                            }
-                            None => ui.add_space(20.0),
-                        }
+                        icon_slot(ui, icons::get(ui.ctx(), &app.program));
                         ui.label(RichText::new(&app.name).font(theme::regular(14.0)));
                         ui.label(
                             RichText::new(&app.program)
@@ -604,7 +609,7 @@ impl App {
                                 .color(theme::QUIET),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.button("Remove").clicked() {
+                            if ui.add(tall("Remove")).clicked() {
                                 action = Some(WindowAction::RemoveFavorite(app.program.clone()));
                             }
                         });
@@ -614,7 +619,7 @@ impl App {
                 section(ui, "AI assistants");
                 quiet(ui, "Claude and Codex can create, edit, open and stop projects for you through Warren's MCP server.");
                 ui.add_space(4.0);
-                if ui.button("Connect an AI assistant…").clicked() {
+                if ui.add(tall("Connect an AI assistant…")).clicked() {
                     action = Some(WindowAction::Page(WindowPage::Ai(Box::default())));
                 }
 
@@ -631,7 +636,7 @@ impl App {
                     Burrow::NotInstalled => {
                         quiet(ui, "Projects can open SSH tunnels with Burrow SSH, a free app from the Microsoft Store.");
                         ui.add_space(4.0);
-                        if ui.button("Get Burrow SSH").clicked() {
+                        if ui.add(tall("Get Burrow SSH")).clicked() {
                             editor::open_link(STORE_URL);
                         }
                     }
@@ -640,7 +645,7 @@ impl App {
                 section(ui, "Projects");
                 quiet(ui, &format!("Each project is a file in {}.", projects_dir.display()));
                 ui.add_space(4.0);
-                if ui.button("Open the projects folder").clicked() {
+                if ui.add(tall("Open the projects folder")).clicked() {
                     action = Some(WindowAction::OpenFolder);
                 }
 
@@ -721,12 +726,7 @@ fn stopped_card(ui: &mut Ui, project: &Project, busy: bool) -> Option<WindowActi
     for step in &project.actions {
         let (title, detail) = flyout::describe(step);
         ui.horizontal(|ui| {
-            match icons::for_action(ui.ctx(), &step.kind) {
-                Some(icon) => {
-                    ui.add(egui::Image::new((icon.id(), Vec2::splat(20.0))));
-                }
-                None => ui.add_space(20.0),
-            }
+            icon_slot(ui, icons::for_action(ui.ctx(), &step.kind));
             ui.vertical(|ui| {
                 ui.label(RichText::new(title).font(theme::regular(14.0)));
                 ui.label(
@@ -739,6 +739,18 @@ fn stopped_card(ui: &mut Ui, project: &Project, busy: bool) -> Option<WindowActi
         ui.add_space(4.0);
     }
     action
+}
+
+/// A 20 px square with the icon in it, or empty, so text lines up either way.
+fn icon_slot(ui: &mut Ui, icon: Option<egui::TextureHandle>) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+    if let Some(icon) = icon {
+        flyout::draw_icon(ui, rect, &icon);
+    }
+}
+
+fn tall(text: &str) -> egui::Button<'_> {
+    egui::Button::new(RichText::new(text).font(theme::regular(13.5))).min_size(Vec2::new(0.0, 32.0))
 }
 
 fn section(ui: &mut Ui, title: &str) {
