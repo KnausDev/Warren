@@ -613,6 +613,7 @@ fn default_browser() -> Option<String> {
 
 fn local_ports() -> BTreeMap<u16, Listener> {
     let mut names: BTreeMap<u32, Option<(ProcessIdentity, String)>> = BTreeMap::new();
+    let parents = win32::parent_pids();
     let mut ports: BTreeMap<u16, Listener> = win32::listening_ports()
         .into_iter()
         .map(|(port, pid)| {
@@ -627,6 +628,7 @@ fn local_ports() -> BTreeMap<u16, Listener> {
                     process,
                     process_name,
                     compose_project: None,
+                    ancestors: win32::ancestors(process, &parents),
                 },
             )
         })
@@ -670,6 +672,7 @@ fn remote_ports(host: &Host) -> Result<BTreeMap<u16, Listener>, PlatformError> {
                 },
                 process_name: l.process_name,
                 compose_project: l.compose_project,
+                ancestors: Vec::new(),
             };
             (port, listener)
         })

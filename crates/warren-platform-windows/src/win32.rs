@@ -315,8 +315,30 @@ pub fn terminate_tree(root: &ProcessIdentity) {
     }
 }
 
+/// The processes above `process`, parent first, up to a few levels. A
+/// parent PID that now belongs to a younger process (the parent ended and
+/// its PID was reused) ends the chain.
+pub fn ancestors(process: ProcessIdentity, parents: &BTreeMap<u32, u32>) -> Vec<ProcessIdentity> {
+    let mut chain = Vec::new();
+    let mut child = process;
+    while chain.len() < 8 {
+        let Some(&ppid) = parents.get(&child.pid) else {
+            break;
+        };
+        let Some((parent, _)) = process_info(ppid) else {
+            break;
+        };
+        if ppid == 0 || parent.started > child.started || chain.contains(&parent) {
+            break;
+        }
+        chain.push(parent);
+        child = parent;
+    }
+    chain
+}
+
 /// Every running process's parent PID, by PID.
-fn parent_pids() -> BTreeMap<u32, u32> {
+pub fn parent_pids() -> BTreeMap<u32, u32> {
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
         TH32CS_SNAPPROCESS,
