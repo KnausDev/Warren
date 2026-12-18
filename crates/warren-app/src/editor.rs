@@ -997,6 +997,8 @@ fn action_detail(ui: &mut Ui, action: &mut DraftAction, open: bool, burrow: &Bur
 /// What the template picker wants.
 pub enum Picked {
     Template(Draft),
+    /// Let an AI assistant write it.
+    Ai,
     Cancel,
 }
 
@@ -1047,9 +1049,16 @@ pub fn templates(ui: &mut Ui, area: Rect) -> Option<Picked> {
             ui.add_space(4.0);
         }
         ui.add_space(8.0);
-        if ui.add(button("Cancel")).clicked() {
-            chosen = Some(Picked::Cancel);
-        }
+        ui.horizontal(|ui| {
+            if ui.add(button("Cancel")).clicked() {
+                chosen = Some(Picked::Cancel);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add(button("Let AI set it up…")).clicked() {
+                    chosen = Some(Picked::Ai);
+                }
+            });
+        });
     });
     chosen
 }

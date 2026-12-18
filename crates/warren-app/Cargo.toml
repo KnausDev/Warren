@@ -19,6 +19,7 @@ unwrap_used = "deny"
 [dependencies]
 warren-core = { path = "../warren-core" }
 warren-store = { path = "../warren-store" }
+warren-mcp = { path = "../warren-mcp" }
 
 [target.'cfg(windows)'.dependencies.warren-ipc]
 path = "../warren-ipc"

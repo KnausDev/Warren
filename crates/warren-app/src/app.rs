@@ -1,7 +1,7 @@
 //! The flyout: projects, their status, and what Warren is doing.
 
 use std::mem;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,7 +14,7 @@ use eframe::egui::{
     self, Align2, Color32, Id, Key, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind,
     TextEdit, Ui, UiBuilder, Vec2, ViewportBuilder, ViewportCommand,
 };
-use warren_core::config::{new_id, parse_project};
+use warren_core::config::{RawKind, new_id, parse_project};
 use warren_core::exec::{Outcome, Report, StepReport};
 use warren_core::model::{ActionIndex, Project, ProjectId};
 use warren_core::plan::Catalog;
@@ -23,6 +23,7 @@ use warren_platform_windows::WindowsPlatform;
 use warren_store::{Mode, Store};
 use windows::Win32::Foundation::HWND;
 
+use crate::ai::{AiAction, AiPage};
 use crate::editor::{self, Draft, Editor, EditorAction};
 use crate::flyout::{self, one_line};
 use crate::system::{self, Instance};
@@ -48,6 +49,8 @@ pub enum Request {
     ToggleAtPointer,
     Show,
     Run(ProjectId, Mode),
+    /// A project file changed outside the app, e.g. an AI assistant wrote it.
+    ProjectsChanged,
     Quit,
 }
 
@@ -118,6 +121,7 @@ enum Action {
 enum Page {
     List,
     Add,
+    Ai(Box<AiPage>),
     Edit(Box<Editor>),
 }
 
@@ -161,7 +165,7 @@ struct Snapshots {
     pending: Arc<AtomicBool>,
 }
 
-const SNAPSHOT_STEPS: [&str; 10] = [
+const SNAPSHOT_STEPS: [&str; 12] = [
     "list",
     "demo",
     "demo-away",
@@ -169,9 +173,11 @@ const SNAPSHOT_STEPS: [&str; 10] = [
     "demo-switching",
     "demo-problem",
     "add",
+    "ai",
     "editor",
     "editor-advanced",
     "template-web-dev",
+    "template-tunnel",
 ];
 
 pub fn run() -> anyhow::Result<()> {
@@ -268,6 +274,9 @@ impl App {
             }),
         };
         app.reload();
+        if app.snapshots.is_none() {
+            watch_projects(app.store.projects_dir.clone(), app.requests.clone());
+        }
         Ok(app)
     }
 
@@ -320,7 +329,7 @@ impl App {
     fn size(&self) -> Vec2 {
         match self.page {
             Page::Edit(_) => EDITOR_SIZE,
-            Page::List | Page::Add => SIZE,
+            Page::List | Page::Add | Page::Ai(_) => SIZE,
         }
     }
 
@@ -438,6 +447,7 @@ impl App {
             }
             let page = match (name, first) {
                 ("add", _) => Page::Add,
+                ("ai", _) => Page::Ai(Box::default()),
                 ("editor", Some(p)) => Page::Edit(Box::new(Editor::new(Draft::edit(&p), false))),
                 ("editor-advanced", Some(p)) => {
                     let mut draft = Draft::edit(&p);
@@ -448,6 +458,13 @@ impl App {
                 }
                 ("template-web-dev", _) => {
                     let draft = (editor::TEMPLATES[4].draft)();
+                    Page::Edit(Box::new(Editor::new(draft, false)))
+                }
+                ("template-tunnel", _) => {
+                    let mut draft = (editor::TEMPLATES[0].draft)();
+                    let mut tunnel = editor::DraftAction::new(RawKind::Tunnel);
+                    tunnel.main = "db".into();
+                    draft.actions.insert(0, tunnel);
                     Page::Edit(Box::new(Editor::new(draft, false)))
                 }
                 _ => Page::List,
@@ -500,6 +517,7 @@ impl App {
             Request::Toggle | Request::Show => self.show(ctx, None),
             Request::ToggleAtPointer => self.show(ctx, system::pointer()),
             Request::Run(project, mode) => self.start(project, mode),
+            Request::ProjectsChanged => self.reload(),
             Request::Quit => {
                 self.quitting = true;
                 ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -1017,6 +1035,38 @@ fn default_store(snapshots: bool) -> Store {
 }
 
 /// Takes commands from the Command Palette extension.
+/// Tells the app when a project file appears, changes or goes away, so
+/// projects an assistant writes show up without reopening anything.
+fn watch_projects(dir: PathBuf, requests: Requests) {
+    fn fingerprint(dir: &Path) -> Vec<(PathBuf, Option<std::time::SystemTime>, u64)> {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let mut files: Vec<_> = entries
+            .filter_map(Result::ok)
+            .filter(|e| e.path().extension().is_some_and(|ext| ext == "toml"))
+            .map(|e| {
+                let meta = e.metadata().ok();
+                let modified = meta.as_ref().and_then(|m| m.modified().ok());
+                (e.path(), modified, meta.map_or(0, |m| m.len()))
+            })
+            .collect();
+        files.sort();
+        files
+    }
+    std::thread::spawn(move || {
+        let mut seen = fingerprint(&dir);
+        loop {
+            thread::sleep(Duration::from_secs(2));
+            let now = fingerprint(&dir);
+            if now != seen {
+                seen = now;
+                requests.send(Request::ProjectsChanged);
+            }
+        }
+    });
+}
+
 fn serve_others(requests: &Requests) -> Option<warren_ipc::Server> {
     let requests = requests.clone();
     warren_ipc::Server::start(move |command| {
@@ -1348,8 +1398,19 @@ impl eframe::App for App {
                     Some(editor::Picked::Template(draft)) => {
                         self.go(&ctx, Page::Edit(Box::new(Editor::new(draft, false))));
                     }
+                    Some(editor::Picked::Ai) => self.go(&ctx, Page::Ai(Box::default())),
                     Some(editor::Picked::Cancel) => self.go(&ctx, Page::List),
                     None if escape => self.go(&ctx, Page::List),
+                    None => {}
+                }
+            }
+            Page::Ai(page) => {
+                paint_background(ui);
+                let area = ui.max_rect().shrink2(Vec2::new(18.0, 16.0));
+                let exe = std::env::current_exe().ok();
+                match page.show(ui, area, exe.as_deref()) {
+                    Some(AiAction::Back) => self.go(&ctx, Page::Add),
+                    None if escape => self.go(&ctx, Page::Add),
                     None => {}
                 }
             }

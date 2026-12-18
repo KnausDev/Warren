@@ -8,6 +8,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod ai;
+#[cfg(windows)]
 mod app;
 #[cfg(windows)]
 mod editor;
@@ -22,12 +24,26 @@ mod tray;
 
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {
+    if std::env::args().any(|arg| arg == "--mcp") {
+        return mcp();
+    }
     match app::run() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(err) => {
             system::show_error(&format!("{err:#}"));
             std::process::ExitCode::FAILURE
         }
+    }
+}
+
+/// Serves MCP on stdin/stdout for an AI assistant, without the tray.
+#[cfg(windows)]
+fn mcp() -> std::process::ExitCode {
+    let store = warren_store::Store::default_locations();
+    let input = std::io::stdin().lock();
+    match warren_mcp::serve(&store, input, std::io::stdout().lock()) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(_) => std::process::ExitCode::FAILURE,
     }
 }
 
