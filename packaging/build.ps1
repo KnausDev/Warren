@@ -43,7 +43,9 @@ if (-not $Version) {
     $line = Select-String -Path (Join-Path $root 'Cargo.toml') -Pattern '^version\s*=\s*"(.+)"' | Select-Object -First 1
     $Version = "$($line.Matches[0].Groups[1].Value).0"
 }
-$stage = Join-Path $root 'target\msix\package'
+# An installed package runs from its folder and keeps its files in use, so
+# it gets a folder of its own.
+$stage = Join-Path $root $(if ($Install) { 'target\msix\installed' } else { 'target\msix\layout' })
 $palette = Join-Path $root 'crates\warren-command-palette'
 
 Invoke-Native cargo build --release --package warren-app --package warren-command-palette --manifest-path (Join-Path $root 'Cargo.toml')
