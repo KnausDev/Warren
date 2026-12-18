@@ -126,6 +126,8 @@ impl App {
         if self.visible {
             self.hide(ctx);
         }
+        // Start menu names for the actions.
+        crate::programs::load(ctx);
         self.reload();
         self.check_desktop();
         self.main.open = true;

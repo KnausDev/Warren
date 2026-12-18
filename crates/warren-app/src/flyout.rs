@@ -384,21 +384,12 @@ pub fn describe(step: &ProjectAction) -> (String, String) {
     };
     match &step.kind {
         ActionKind::App { program, args } => {
-            let name = Path::new(program)
-                .file_stem()
-                .map_or_else(|| program.clone(), |s| s.to_string_lossy().into_owned());
             let detail = if args.is_empty() {
                 "App".to_owned()
             } else {
                 args.join(" ")
             };
-            // The Start menu name, when the program is one of those.
-            let known = crate::programs::installed().and_then(|apps| {
-                apps.iter()
-                    .find(|a| a.program.eq_ignore_ascii_case(program))
-                    .map(|a| a.name.clone())
-            });
-            (known.unwrap_or_else(|| friendly_name(&name)), detail)
+            (crate::programs::name_of(program), detail)
         }
         ActionKind::Website { url } => {
             let host = url
