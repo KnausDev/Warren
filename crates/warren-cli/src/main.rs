@@ -27,12 +27,12 @@ use warren_store::{Mode, Store};
 )]
 struct Cli {
     /// Folder with one `<project>.toml` per project.
-    /// Default: `%APPDATA%\Warren\projects` on Windows, `./projects` elsewhere.
+    /// Default: `~/.config/warren/projects`, or `$WARREN_DIR/projects`.
     #[arg(long, global = true)]
     projects: Option<PathBuf>,
 
     /// Where Warren keeps its record of what it opened.
-    /// Default: `%LOCALAPPDATA%\Warren\state.json` on Windows, `./state.json` elsewhere.
+    /// Default: `~/.config/warren/state.json`, or `$WARREN_DIR/state.json`.
     #[arg(long, global = true)]
     state_file: Option<PathBuf>,
 

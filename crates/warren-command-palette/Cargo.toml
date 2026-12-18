@@ -1,0 +1,41 @@
+[package]
+name = "warren-command-palette"
+description = "Warren's projects in the PowerToys Command Palette and its Dock"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+# COM and the generated bindings need `unsafe`. Every unsafe block carries
+# a SAFETY note.
+[lints.clippy]
+unwrap_used = "deny"
+
+[[bin]]
+name = "warren-command-palette"
+path = "src/main.rs"
+
+[dependencies]
+warren-ipc = { path = "../warren-ipc" }
+
+[target.'cfg(windows)'.dependencies]
+anyhow.workspace = true
+warren-store = { path = "../warren-store" }
+# The versions the generated bindings are for, see build.rs.
+windows-collections = "0.3"
+windows-core = "0.62"
+windows-future = "0.3"
+windows = { version = "0.62", features = [
+    "Foundation_Collections",
+    "Storage_Streams",
+    "System",
+    "UI",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+windows-bindgen = "0.66"

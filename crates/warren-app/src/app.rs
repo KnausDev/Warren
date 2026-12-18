@@ -44,7 +44,10 @@ const ROW: f32 = 58.0;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
     Toggle,
+    /// Open the flyout at the mouse pointer, or close it (the Dock button).
+    ToggleAtPointer,
     Show,
+    Run(ProjectId, Mode),
     Quit,
 }
 
@@ -126,6 +129,8 @@ struct App {
     page: Page,
     /// Something running that works against Warren, like a tiling window manager.
     warning: Option<String>,
+    /// Where the flyout was asked to open; `None` means next to the tray.
+    around: Option<(i32, i32)>,
     /// The project whose desktop the user is on, and when that was checked.
     on_desktop_of: Option<ProjectId>,
     /// The user is on a desktop that belongs to no project (like the
@@ -135,6 +140,8 @@ struct App {
     query: String,
     wants_focus: bool,
     tray: Tray,
+    /// Missing only if the pipe could not be created.
+    server: Option<warren_ipc::Server>,
     requests: Requests,
     inbox: Receiver<Request>,
     window: Option<HWND>,
@@ -218,19 +225,34 @@ impl App {
                 move || requests.send(Request::Show)
             });
         }
+        let server = match &snapshots {
+            Some(_) => None,
+            None => serve_others(&requests),
+        };
+        if snapshots.is_none()
+            && let Ok(exe) = std::env::current_exe()
+        {
+            let file = warren_store::app_path_file();
+            if let Some(dir) = file.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(file, exe.to_string_lossy().as_bytes());
+        }
         let mut app = Self {
-            store: Store::default_locations(),
+            store: default_store(snapshots.is_some()),
             catalog: Ok(Catalog::new()),
             state: State::default(),
             job: None,
             page: Page::List,
             warning: None,
+            around: None,
             on_desktop_of: None,
             on_other_desktop: false,
             desktop_checked: None,
             query: String::new(),
             wants_focus: false,
             tray,
+            server,
             requests,
             inbox,
             window: theme::hwnd(cc),
@@ -263,10 +285,11 @@ impl App {
         }
     }
 
-    fn show(&mut self, ctx: &egui::Context) {
+    fn show(&mut self, ctx: &egui::Context, around: Option<(i32, i32)>) {
         self.reload();
         self.warning = WindowsPlatform::new().conflicts();
         self.check_desktop();
+        self.around = around;
         self.place(ctx);
         // Visible on every desktop, so it stays in front while switching.
         if let Some(window) = self.window {
@@ -305,7 +328,7 @@ impl App {
     fn place(&self, ctx: &egui::Context) {
         let size = self.size();
         ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
-        if let Some((x, y)) = system::next_to_tray(size.into(), MARGIN) {
+        if let Some((x, y)) = system::place(size.into(), MARGIN, self.around) {
             let position = Pos2::new(x as f32, y as f32) / ctx.pixels_per_point();
             ctx.send_viewport_cmd(ViewportCommand::OuterPosition(position));
         }
@@ -472,9 +495,11 @@ impl App {
             .hidden_at
             .is_some_and(|at| at.elapsed() < Duration::from_millis(400));
         match request {
-            Request::Toggle if self.visible => self.hide(ctx),
-            Request::Toggle if just_hidden => {}
-            Request::Toggle | Request::Show => self.show(ctx),
+            Request::Toggle | Request::ToggleAtPointer if self.visible => self.hide(ctx),
+            Request::Toggle | Request::ToggleAtPointer if just_hidden => {}
+            Request::Toggle | Request::Show => self.show(ctx, None),
+            Request::ToggleAtPointer => self.show(ctx, system::pointer()),
+            Request::Run(project, mode) => self.start(project, mode),
             Request::Quit => {
                 self.quitting = true;
                 ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -548,6 +573,42 @@ impl App {
                 self.job = None;
             }
         }
+    }
+
+    /// Tells the Command Palette extension what the projects look like.
+    fn publish(&self) {
+        let Some(server) = &self.server else { return };
+        let projects = self
+            .catalog
+            .as_ref()
+            .map(|c| c.values().collect::<Vec<_>>())
+            .unwrap_or_default();
+        let projects = projects
+            .into_iter()
+            .map(|project| {
+                let status = self.state.status(project);
+                let (_, words) = status_words(project, &self.state, status);
+                warren_ipc::ProjectInfo {
+                    id: project.id.to_string(),
+                    name: project.name.clone(),
+                    initials: project.initials.clone(),
+                    color: project.color.clone(),
+                    status: match status {
+                        ProjectStatus::Here => warren_ipc::Status::Here,
+                        ProjectStatus::Running => warren_ipc::Status::Running,
+                        ProjectStatus::Stopped => warren_ipc::Status::Stopped,
+                        ProjectStatus::NeedsAttention => warren_ipc::Status::NeedsAttention,
+                    },
+                    words,
+                }
+            })
+            .collect();
+        let busy = self
+            .job
+            .as_ref()
+            .filter(|j| j.running())
+            .map(|j| j.project.clone());
+        server.publish(warren_ipc::Snapshot { projects, busy });
     }
 
     fn update_tray(&mut self) {
@@ -945,6 +1006,42 @@ fn demo_job(name: &str) -> Option<Job> {
     })
 }
 
+/// Where the projects are. Versions before 0.2 kept them in AppData; they
+/// are copied over once.
+fn default_store(snapshots: bool) -> Store {
+    let store = Store::default_locations();
+    if !snapshots && std::env::var_os("WARREN_DIR").is_none() {
+        let _ = store.adopt_old_locations();
+    }
+    store
+}
+
+/// Takes commands from the Command Palette extension.
+fn serve_others(requests: &Requests) -> Option<warren_ipc::Server> {
+    let requests = requests.clone();
+    warren_ipc::Server::start(move |command| {
+        let (project, mode) = match command {
+            warren_ipc::Command::Switch { project } => (project, Mode::Switch),
+            warren_ipc::Command::Stop { project } => (project, Mode::Stop),
+            other => {
+                let request = match other {
+                    warren_ipc::Command::Show => Request::Show,
+                    warren_ipc::Command::ToggleAtPointer => Request::ToggleAtPointer,
+                    _ => return,
+                };
+                requests.send(request);
+                return;
+            }
+        };
+        let request = match ProjectId::new(project) {
+            Ok(id) => Request::Run(id, mode),
+            Err(_) => return,
+        };
+        requests.send(request);
+    })
+    .ok()
+}
+
 fn run_job(
     store: &Store,
     project: &ProjectId,
@@ -1201,6 +1298,7 @@ impl eframe::App for App {
         }
         self.poll_job();
         self.update_tray();
+        self.publish();
         self.snapshot_tick(ctx);
         if self.visible
             && self

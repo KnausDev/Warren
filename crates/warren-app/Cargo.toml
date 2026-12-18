@@ -20,6 +20,9 @@ unwrap_used = "deny"
 warren-core = { path = "../warren-core" }
 warren-store = { path = "../warren-store" }
 
+[target.'cfg(windows)'.dependencies.warren-ipc]
+path = "../warren-ipc"
+
 [target.'cfg(windows)'.dependencies]
 warren-platform-windows = { path = "../warren-platform-windows" }
 anyhow.workspace = true
