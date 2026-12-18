@@ -11,6 +11,8 @@ pub mod parse;
 #[cfg(windows)]
 pub mod apps;
 #[cfg(windows)]
+mod health;
+#[cfg(windows)]
 pub mod icons;
 #[cfg(windows)]
 mod platform;
@@ -22,6 +24,7 @@ mod service;
 mod win32;
 
 pub use error::PlatformError;
+pub use parse::Health;
 #[cfg(windows)]
 pub use platform::WindowsPlatform;
 #[cfg(windows)]

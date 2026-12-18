@@ -147,6 +147,8 @@ struct App {
     hotkey: Option<crate::hotkey::Listener>,
     /// The project hotkeys `hotkey` registered, to notice changes.
     project_keys: Vec<(ProjectId, String)>,
+    /// Regular checks of open containers and services.
+    health: crate::health::Checker,
     /// The main window.
     main: window::MainWindow,
     /// Where the flyout was asked to open; `None` means next to the tray.
@@ -273,6 +275,7 @@ impl App {
             hotkey_problem: None,
             hotkey: None,
             project_keys: Vec::new(),
+            health: crate::health::Checker::default(),
             main: window::MainWindow::default(),
             around: None,
             on_desktop_of: None,
@@ -755,6 +758,7 @@ impl App {
             }
         }
         if finished {
+            self.health.soon();
             let clean = job.problems().is_empty();
             if let Ok(state) = self.store.state() {
                 self.state = state;
@@ -809,9 +813,10 @@ impl App {
                 Light::Problem,
                 "Warren: something needs attention".to_owned(),
             ),
-            None => match current {
-                Some(name) => (Light::Off, format!("Warren: {name}")),
-                None => (Light::Off, "Warren".to_owned()),
+            None => match (self.health.problem(self.catalog.as_ref().ok()), current) {
+                (Some(problem), _) => (Light::Problem, format!("Warren: {problem}")),
+                (None, Some(name)) => (Light::Off, format!("Warren: {name}")),
+                (None, None) => (Light::Off, "Warren".to_owned()),
             },
         };
         self.tray.show(light, text);
@@ -985,7 +990,7 @@ impl App {
                 }
                 match (focus, place) {
                     (Some(project), Some(place)) => {
-                        let picked = flyout::card(ui, project, &self.state, place, busy);
+                        let picked = flyout::card(ui, project, &self.state, place, busy, &self.health);
                         action = match picked {
                             Some(flyout::CardAction::Switch) => {
                                 Some(Action::Run(project.id.clone(), Mode::Switch))
@@ -1526,6 +1531,10 @@ impl eframe::App for App {
             self.handle(ctx, request);
         }
         self.poll_job();
+        if self.snapshots.is_none() {
+            self.health
+                .tick(ctx, self.catalog.as_ref().ok(), &self.state);
+        }
         self.update_tray();
         self.publish();
         self.snapshot_tick(ctx);

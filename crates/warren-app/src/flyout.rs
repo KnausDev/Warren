@@ -2,6 +2,7 @@
 //! everything it opened, and the other projects as chips.
 
 use std::path::Path;
+use warren_platform_windows::Health;
 
 use eframe::egui::{
     self, Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2,
@@ -42,6 +43,7 @@ pub fn card(
     state: &State,
     place: Where,
     busy: bool,
+    health: &crate::health::Checker,
 ) -> Option<CardAction> {
     let mut action = None;
     let width = ui.available_width();
@@ -158,7 +160,7 @@ pub fn card(
             painter.hline(row.x_range(), row.top(), Stroke::new(1.0, theme::white(14)));
         }
         let now = record.and_then(|r| r.actions.get(&index));
-        if action_row(ui, row, step, now, busy) {
+        if action_row(ui, row, step, now, health.of(&project.id, index), busy) {
             action = Some(CardAction::Switch);
         }
     }
@@ -256,17 +258,39 @@ pub fn also_here(ui: &mut Ui, loose: &[Loose], busy: bool) -> Option<Loose> {
     picked
 }
 
+fn health_words(health: Option<&Health>) -> String {
+    match health {
+        Some(Health::Starting(text) | Health::Down(text)) => text.clone(),
+        Some(Health::Up) | None => String::new(),
+    }
+}
+
 /// One action and its state. True when the user asks to open it again.
 fn action_row(
     ui: &mut Ui,
     row: Rect,
     step: &ProjectAction,
     now: Option<&ActionState>,
+    health: Option<&Health>,
     busy: bool,
 ) -> bool {
     let painter = ui.painter().clone();
     let (title, detail) = describe(step);
     let (dot, detail, detail_color, side, again) = match now {
+        Some(ActionState::Applied { .. }) if matches!(health, Some(Health::Starting(_))) => (
+            theme::YELLOW,
+            health_words(health),
+            theme::YELLOW,
+            Some(leaving_words(step.when_leaving)),
+            None,
+        ),
+        Some(ActionState::Applied { .. }) if matches!(health, Some(Health::Down(_))) => (
+            theme::RED,
+            health_words(health),
+            theme::RED,
+            None,
+            None,
+        ),
         Some(ActionState::Applied { .. }) => (
             theme::GREEN,
             detail,
@@ -835,6 +859,7 @@ mod tests {
             ports: Vec::new(),
             start_command: None,
             stop_command: None,
+            health_url: None,
         }
     }
 

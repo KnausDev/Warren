@@ -265,6 +265,77 @@ pub fn program_to_add(path: &str) -> Option<String> {
 }
 
 /// Last lines of a command's error output, for error messages.
+/// How a running action is doing, from a health check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Health {
+    /// Everything is up.
+    Up,
+    /// Still coming up, e.g. "db starting".
+    Starting(String),
+    /// Something is down, e.g. "db exited (1)".
+    Down(String),
+}
+
+/// `docker compose ps` output in the format of [`COMPOSE_PS`].
+pub const COMPOSE_PS: &str =
+    "docker compose ps --all --format \"{{.Service}}|{{.State}}|{{.Health}}|{{.ExitCode}}\"";
+
+/// Health of a Compose project from the output of [`COMPOSE_PS`]. A
+/// container that ended with exit code 0 did its job (a migration, say).
+pub fn compose_health(ps: &str) -> Health {
+    let mut starting = Vec::new();
+    let mut down = Vec::new();
+    let mut any = false;
+    for line in ps.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let mut parts = line.split('|');
+        let (Some(service), Some(state)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        any = true;
+        let health = parts.next().unwrap_or("");
+        let exit: i32 = parts
+            .next()
+            .and_then(|c| c.trim().parse().ok())
+            .unwrap_or(0);
+        match (state, health) {
+            ("exited" | "dead", _) if exit != 0 => down.push(format!("{service} exited ({exit})")),
+            ("exited" | "dead", _) => {}
+            ("restarting", _) => down.push(format!("{service} keeps restarting")),
+            (_, "unhealthy") => down.push(format!("{service} unhealthy")),
+            ("created", _) | (_, "starting") => starting.push(format!("{service} starting")),
+            ("paused", _) => down.push(format!("{service} paused")),
+            _ => {}
+        }
+    }
+    if !any {
+        Health::Down("no containers".to_owned())
+    } else if !down.is_empty() {
+        Health::Down(down.join(", "))
+    } else if !starting.is_empty() {
+        Health::Starting(starting.join(", "))
+    } else {
+        Health::Up
+    }
+}
+
+/// Health from the HTTP status code curl printed for `url`.
+pub fn http_health(url: &str, code: &str) -> Health {
+    match code.parse::<u16>() {
+        Ok(200..=399) => Health::Up,
+        Ok(0) | Err(_) => Health::Down(format!("{url} does not answer")),
+        Ok(code) => Health::Down(format!("{url} answers {code}")),
+    }
+}
+
+/// The first service named in a `Down` reason, to show its logs.
+pub fn failing_service(reason: &str) -> Option<&str> {
+    reason
+        .split(", ")
+        .next()
+        .and_then(|first| first.split(' ').next())
+        .filter(|s| !s.is_empty() && *s != "no")
+}
+
 /// A file name for a service's log: the folder's last part and the
 /// command, in lowercase letters, digits and dashes, e.g.
 /// `my-app-npm-run-dev`.
@@ -297,6 +368,38 @@ pub fn tail(text: &str, lines: usize) -> String {
 #[cfg(test)]
 mod wm_tests {
     use super::*;
+
+    #[test]
+    fn compose_health_reads_ps() {
+        assert_eq!(
+            compose_health("web|running||0\ndb|running|healthy|0\n"),
+            Health::Up
+        );
+        assert_eq!(
+            compose_health("web|running||0\ndb|running|starting|0\n"),
+            Health::Starting("db starting".into())
+        );
+        assert_eq!(
+            compose_health("migrate|exited||0\ndb|exited||1\nweb|restarting||0\n"),
+            Health::Down("db exited (1), web keeps restarting".into())
+        );
+        assert_eq!(
+            compose_health("db|running|unhealthy|0"),
+            Health::Down("db unhealthy".into())
+        );
+        assert_eq!(compose_health(""), Health::Down("no containers".into()));
+        assert_eq!(failing_service("db exited (1), web x"), Some("db"));
+        assert_eq!(failing_service("no containers"), None);
+        assert_eq!(http_health("u", "204"), Health::Up);
+        assert_eq!(
+            http_health("u", "500"),
+            Health::Down("u answers 500".into())
+        );
+        assert_eq!(
+            http_health("u", "000"),
+            Health::Down("u does not answer".into())
+        );
+    }
 
     #[test]
     fn log_names_are_plain() {

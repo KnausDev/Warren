@@ -39,6 +39,13 @@ impl WindowsPlatform {
         Self
     }
 
+    /// How a running action is doing: its containers and its `health_url`.
+    /// `None` when there is nothing to check. Slow: runs commands, maybe
+    /// over SSH, so call it off the UI thread.
+    pub fn health(&self, action: &Action) -> Option<parse::Health> {
+        crate::health::check(action)
+    }
+
     /// The id of the desktop the user is on, in the same form as
     /// [`Platform::ensure_desktop`] returns.
     pub fn current_desktop(&self) -> Option<String> {
@@ -152,10 +159,12 @@ impl Platform for WindowsPlatform {
                     "starting the containers",
                     COMPOSE_TIMEOUT,
                 )?;
-                vec![Resource::Compose {
+                let resources = vec![Resource::Compose {
                     host: action.host.clone(),
                     compose_project: parse::compose_project_name(dir),
-                }]
+                }];
+                crate::health::wait_for_containers(&action.host, dir)?;
+                resources
             }
             ActionKind::Command { run } => {
                 run::shell(&action.host, run, None, "the command", COMMAND_TIMEOUT)?;

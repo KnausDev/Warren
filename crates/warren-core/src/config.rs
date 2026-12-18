@@ -80,7 +80,7 @@ pub enum ActionProblem {
     },
     #[error("port 0 is not a valid port")]
     PortZero,
-    #[error("website url must start with http:// or https://")]
+    #[error("a web address must start with http:// or https://")]
     InvalidUrl,
     #[error("`on` must name a host from ~/.ssh/config, it is empty")]
     EmptyHost,
@@ -177,6 +177,10 @@ pub struct RawAction {
     pub start_command: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop_command: Option<String>,
+    /// A web address that answers when the action is up, e.g.
+    /// `http://localhost:8000/up`. Only `compose` and `service`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub health_url: Option<String>,
 }
 
 impl RawAction {
@@ -198,6 +202,7 @@ impl RawAction {
             ports: Vec::new(),
             start_command: None,
             stop_command: None,
+            health_url: None,
         }
     }
 
@@ -250,6 +255,7 @@ impl RawAction {
         raw.ports = action.ports.clone();
         raw.start_command = action.start_command.clone();
         raw.stop_command = action.stop_command.clone();
+        raw.health_url = action.health_url.clone();
         raw
     }
 }
@@ -469,6 +475,21 @@ impl RawAction {
         if self.ports.contains(&0) {
             return Err(ActionProblem::PortZero);
         }
+        let health_url = self.health_url.filter(|u| !u.trim().is_empty());
+        if let Some(url) = &health_url {
+            if !matches!(
+                kind,
+                ActionKind::Compose { .. } | ActionKind::Service { .. }
+            ) {
+                return Err(ActionProblem::UnexpectedField {
+                    kind: kind_name,
+                    field: "health_url",
+                });
+            }
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                return Err(ActionProblem::InvalidUrl);
+            }
+        }
 
         Ok(Action {
             kind,
@@ -478,6 +499,7 @@ impl RawAction {
             ports: self.ports,
             start_command: self.start_command,
             stop_command: self.stop_command,
+            health_url,
         })
     }
 }
@@ -531,7 +553,8 @@ mod tests {
         let project = parse_project(
             "p",
             "name = \"P\"\n[[actions]]\nkind = \"service\"\nrun = \"npm run dev\"\n\
-             dir = \"~/src/p\"\non = \"devbox\"\nwhen_leaving = \"stop\"\n",
+             dir = \"~/src/p\"\non = \"devbox\"\nwhen_leaving = \"stop\"\n\
+             health_url = \"http://localhost:8000/up\"\n",
         )
         .expect("valid project");
         assert_eq!(
@@ -542,6 +565,10 @@ mod tests {
             }
         );
         assert_eq!(project.actions[0].when_leaving, WhenLeaving::Stop);
+        assert_eq!(
+            project.actions[0].health_url.as_deref(),
+            Some("http://localhost:8000/up")
+        );
         let again = RawProject::from_project(&project)
             .to_toml()
             .map(|text| parse_project("p", &text));
@@ -551,6 +578,15 @@ mod tests {
                 "name = \"P\"\n[[actions]]\nkind = \"service\"\nrun = \"x\"\nwhen_leaving = \"close\"\n"
             ),
             ActionProblem::WhenLeavingNotAllowed { .. }
+        ));
+        assert!(matches!(
+            problem(
+                "name = \"P\"\n[[actions]]\nkind = \"app\"\nprogram = \"x\"\nhealth_url = \"http://x\"\n"
+            ),
+            ActionProblem::UnexpectedField {
+                field: "health_url",
+                ..
+            }
         ));
     }
 
