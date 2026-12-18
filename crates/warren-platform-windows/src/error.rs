@@ -14,6 +14,10 @@ pub enum PlatformError {
     },
     #[error("{0} started, but no window appeared")]
     NoWindow(String),
+    #[error(
+        "{0} is already open on another desktop and did not open a new window. It stays where it is."
+    )]
+    SingleWindow(String),
     #[error("{what} failed: {detail}")]
     Command { what: String, detail: String },
     #[error("{what} did not finish within {seconds} s")]
