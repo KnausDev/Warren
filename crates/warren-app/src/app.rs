@@ -165,7 +165,7 @@ struct Snapshots {
     pending: Arc<AtomicBool>,
 }
 
-const SNAPSHOT_STEPS: [&str; 12] = [
+const SNAPSHOT_STEPS: [&str; 13] = [
     "list",
     "demo",
     "demo-away",
@@ -178,6 +178,7 @@ const SNAPSHOT_STEPS: [&str; 12] = [
     "editor-advanced",
     "template-web-dev",
     "template-tunnel",
+    "template-program",
 ];
 
 pub fn run() -> anyhow::Result<()> {
@@ -466,6 +467,17 @@ impl App {
                 }
                 ("template-web-dev", _) => {
                     let draft = (editor::TEMPLATES[4].draft)();
+                    Page::Edit(Box::new(Editor::new(
+                        draft,
+                        false,
+                        self.store.favorites_file(),
+                    )))
+                }
+                ("template-program", _) => {
+                    let mut draft = (editor::TEMPLATES[0].draft)();
+                    let mut app = editor::DraftAction::new(RawKind::App);
+                    app.main = "zed".into();
+                    draft.actions.insert(0, app);
                     Page::Edit(Box::new(Editor::new(
                         draft,
                         false,
