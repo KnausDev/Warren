@@ -161,6 +161,9 @@ impl Platform for WindowsPlatform {
                 run::shell(&action.host, run, None, "the command", COMMAND_TIMEOUT)?;
                 Vec::new()
             }
+            ActionKind::Service { run, dir } => {
+                crate::service::start(&action.host, run, dir.as_deref())?
+            }
         };
         // A single-instance app may have pulled focus to another desktop.
         if let Some(id) = target {
@@ -199,6 +202,10 @@ impl Platform for WindowsPlatform {
                     _ => "stopping the containers".to_owned(),
                 };
                 run::shell(&action.host, script, Some(dir), &what, COMPOSE_TIMEOUT).map(|_| ())
+            }
+            ActionKind::Service { .. } => {
+                crate::service::stop(resources);
+                Ok(())
             }
             ActionKind::Command { .. } => match &action.stop_command {
                 Some(stop) => run::shell(

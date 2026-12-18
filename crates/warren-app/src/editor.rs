@@ -30,6 +30,8 @@ pub struct DraftAction {
     /// The one field every kind has: program, address, app id, path, ...
     pub main: String,
     pub args: String,
+    /// The folder a service runs in.
+    pub dir: String,
     pub when_leaving: WhenLeaving,
     pub shutdown: Shutdown,
     pub on: String,
@@ -45,7 +47,13 @@ impl DraftAction {
             kind,
             main: String::new(),
             args: String::new(),
-            when_leaving: WhenLeaving::Keep,
+            dir: String::new(),
+            // A service nobody stops keeps running forever.
+            when_leaving: if kind == RawKind::Service {
+                WhenLeaving::Stop
+            } else {
+                WhenLeaving::Keep
+            },
             shutdown: Shutdown::Graceful,
             on: String::new(),
             ports: String::new(),
@@ -71,12 +79,17 @@ impl DraftAction {
             RawKind::Open => raw.path.clone(),
             RawKind::Tunnel => raw.tunnel.clone(),
             RawKind::Compose => raw.dir.clone(),
-            RawKind::Command => raw.run.clone(),
+            RawKind::Command | RawKind::Service => raw.run.clone(),
         };
         let draft = Self {
             kind: raw.kind,
             main: main.unwrap_or_default(),
             args: join_args(&raw.args),
+            dir: if raw.kind == RawKind::Service {
+                raw.dir.clone().unwrap_or_default()
+            } else {
+                String::new()
+            },
             when_leaving: raw.when_leaving.unwrap_or(WhenLeaving::Keep),
             shutdown: raw.shutdown.unwrap_or(Shutdown::Graceful),
             on: raw.on.clone().unwrap_or_default(),
@@ -124,6 +137,10 @@ impl DraftAction {
             RawKind::Tunnel => raw.tunnel = main,
             RawKind::Compose => raw.dir = main,
             RawKind::Command => raw.run = main,
+            RawKind::Service => {
+                raw.run = main;
+                raw.dir = some(&self.dir);
+            }
         }
         if self.kind == RawKind::App {
             raw.args = split_args(&self.args);
@@ -177,7 +194,7 @@ impl DraftAction {
             RawKind::SteamGame => format!("Steam game {main}"),
             RawKind::Open => last(main),
             RawKind::Compose => "Docker containers".to_owned(),
-            RawKind::Tunnel | RawKind::Command => main.to_owned(),
+            RawKind::Tunnel | RawKind::Command | RawKind::Service => main.to_owned(),
         }
     }
 
@@ -191,6 +208,7 @@ impl DraftAction {
             RawKind::Tunnel => "SSH tunnel",
             RawKind::Compose => "Containers",
             RawKind::Command => "Command",
+            RawKind::Service => "Service",
         };
         let on = self.on.trim();
         let on = if on.is_empty() || !runs_elsewhere(self.kind) {
@@ -265,6 +283,7 @@ pub fn kind_label(kind: RawKind) -> &'static str {
         RawKind::Tunnel => "SSH tunnel (Burrow SSH)",
         RawKind::Compose => "Start Docker containers",
         RawKind::Command => "Run a command",
+        RawKind::Service => "Keep a command running",
     }
 }
 
@@ -277,6 +296,7 @@ fn main_label(kind: RawKind) -> (&'static str, &'static str) {
         RawKind::Tunnel => ("Tunnel name", "as named in Burrow SSH"),
         RawKind::Compose => ("Folder with the compose file", "~/src/my-app"),
         RawKind::Command => ("Command", "make up"),
+        RawKind::Service => ("Command", "npm run dev"),
     }
 }
 
@@ -293,7 +313,7 @@ fn allowed_leaving(kind: RawKind) -> &'static [WhenLeaving] {
     use WhenLeaving::{Close, Keep, Remove, Stop};
     match kind {
         RawKind::App | RawKind::Website | RawKind::SteamGame | RawKind::Open => &[Keep, Close],
-        RawKind::Tunnel | RawKind::Command => &[Keep, Stop],
+        RawKind::Tunnel | RawKind::Command | RawKind::Service => &[Keep, Stop],
         RawKind::Compose => &[Keep, Stop, Remove],
     }
 }
@@ -303,6 +323,11 @@ fn shows_shutdown(kind: RawKind) -> bool {
 }
 
 fn runs_elsewhere(kind: RawKind) -> bool {
+    matches!(kind, RawKind::Compose | RawKind::Command | RawKind::Service)
+}
+
+/// Kinds with a stop command of their own. A service is stopped by ending it.
+fn has_stop_command(kind: RawKind) -> bool {
     matches!(kind, RawKind::Compose | RawKind::Command)
 }
 
@@ -1068,6 +1093,15 @@ fn action_detail(ui: &mut Ui, action: &mut DraftAction, open: bool, sources: &mu
     } else {
         field(ui, &mut action.main, width, hint);
     }
+    if action.kind == RawKind::Service {
+        caption(ui, "Folder to run it in");
+        field(ui, &mut action.dir, width, "~/src/my-app");
+        ui.label(
+            RichText::new("Its output goes to ~/.config/warren/logs.")
+                .font(theme::regular(12.0))
+                .color(theme::HINT),
+        );
+    }
 
     caption(ui, "When you switch to another project");
     let allowed = allowed_leaving(action.kind);
@@ -1150,7 +1184,7 @@ fn action_detail(ui: &mut Ui, action: &mut DraftAction, open: bool, sources: &mu
             "./vendor/bin/sail up -d",
         );
     }
-    if runs_elsewhere(action.kind) {
+    if has_stop_command(action.kind) {
         caption(ui, "Stop command");
         let hint = if action.kind == RawKind::Compose {
             "docker compose stop"

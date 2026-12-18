@@ -265,6 +265,30 @@ pub fn program_to_add(path: &str) -> Option<String> {
 }
 
 /// Last lines of a command's error output, for error messages.
+/// A file name for a service's log: the folder's last part and the
+/// command, in lowercase letters, digits and dashes, e.g.
+/// `my-app-npm-run-dev`.
+pub fn log_name(run: &str, dir: Option<&str>) -> String {
+    let folder = dir
+        .map(|d| d.trim_end_matches(['/', '\\']))
+        .and_then(|d| d.rsplit(['/', '\\']).next())
+        .unwrap_or("");
+    let mut name = String::new();
+    for c in format!("{folder} {run}").chars() {
+        if c.is_ascii_alphanumeric() {
+            name.push(c.to_ascii_lowercase());
+        } else if !name.is_empty() && !name.ends_with('-') {
+            name.push('-');
+        }
+    }
+    let name: String = name.trim_end_matches('-').chars().take(60).collect();
+    if name.is_empty() {
+        "service".to_owned()
+    } else {
+        name
+    }
+}
+
 pub fn tail(text: &str, lines: usize) -> String {
     let all: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     all[all.len().saturating_sub(lines)..].join(" | ")
@@ -273,6 +297,19 @@ pub fn tail(text: &str, lines: usize) -> String {
 #[cfg(test)]
 mod wm_tests {
     use super::*;
+
+    #[test]
+    fn log_names_are_plain() {
+        assert_eq!(
+            log_name("npm run dev", Some("~/src/my-app/")),
+            "my-app-npm-run-dev"
+        );
+        assert_eq!(
+            log_name("php artisan queue:work", Some("C:\\src\\shop")),
+            "shop-php-artisan-queue-work"
+        );
+        assert_eq!(log_name("&&", None), "service");
+    }
 
     #[test]
     fn warns_about_a_running_tiling_window_manager() {

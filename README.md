@@ -58,9 +58,26 @@ url = "https://my-app.example.dev"
 | `tunnel` | `tunnel` (a Burrow SSH tunnel) | `keep`, `stop` |
 | `compose` | `dir` | `keep`, `stop`, `remove` |
 | `command` | `run` | `keep`, `stop` |
+| `service` | `run`, `dir` | `keep`, `stop` |
 
 Every action also takes `ports`, `shutdown` (`graceful` or `force`),
-`start_command` and `stop_command`. `compose` and `command` take `on`.
+`start_command` and `stop_command`. `compose`, `command` and `service` take `on`.
+
+### Services
+
+A `service` is a command that keeps running while the project is open: a
+dev server, a queue worker, a file watcher. Warren runs it in a Windows job
+object, so `when_leaving = "stop"` ends it and everything it started. Its
+output goes to `~/.config/warren/logs`. With `on`, it runs on that computer
+over SSH and ends when Warren ends the connection.
+
+```toml
+[[actions]]
+kind = "service"
+run = "npm run dev"
+dir = "~/src/my-app"
+when_leaving = "stop"
+```
 
 ### Tunnels
 
