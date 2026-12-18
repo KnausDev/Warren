@@ -15,6 +15,7 @@ use warren_core::model::{Project, ProjectId, Shutdown, WhenLeaving};
 use warren_ipc::burrow::{self, Burrow};
 use warren_store::{FavoriteApp, Favorites};
 
+use crate::also_here::Loose;
 use crate::theme;
 
 /// Colours offered for a project, the same set Warren picks defaults from.
@@ -317,6 +318,9 @@ pub struct Draft {
     /// Goes straight to this project, e.g. "Ctrl+Alt+1". Empty for none.
     pub hotkey: String,
     pub actions: Vec<DraftAction>,
+    /// Windows already open that become the project's own when it is
+    /// saved: for a project made from this desktop.
+    pub adopt: Vec<Loose>,
 }
 
 impl Draft {
@@ -330,6 +334,7 @@ impl Draft {
             own_desktop: raw.own_desktop.unwrap_or(true),
             hotkey: raw.hotkey.unwrap_or_default(),
             actions: raw.actions.iter().map(DraftAction::from_raw).collect(),
+            adopt: Vec::new(),
         }
     }
 
@@ -342,7 +347,21 @@ impl Draft {
             own_desktop: true,
             hotkey: String::new(),
             actions,
+            adopt: Vec::new(),
         }
+    }
+
+    /// A project made of the apps open on this desktop. They stay open
+    /// when the user leaves, and it opens on whatever desktop the user is on.
+    pub fn from_desktop(open: Vec<Loose>) -> Self {
+        let actions = open
+            .iter()
+            .map(|l| DraftAction::with(RawKind::App, &l.program, WhenLeaving::Keep))
+            .collect();
+        let mut draft = Self::new("New project", COLORS[1], actions);
+        draft.own_desktop = false;
+        draft.adopt = open;
+        draft
     }
 
     /// What switching to and away from the project does, in one paragraph.
@@ -1145,6 +1164,8 @@ fn action_detail(ui: &mut Ui, action: &mut DraftAction, open: bool, sources: &mu
 /// What the template picker wants.
 pub enum Picked {
     Template(Draft),
+    /// Make it from the apps open on this desktop.
+    FromDesktop,
     /// Let an AI assistant write it.
     Ai,
     Cancel,
@@ -1161,7 +1182,13 @@ pub fn templates(ui: &mut Ui, area: Rect) -> Option<Picked> {
                 .color(theme::QUIET),
         );
         ui.add_space(8.0);
-        for template in &TEMPLATES {
+        let cards = std::iter::once((
+            "From this desktop",
+            "The apps open here now. Remove what does not belong.",
+            None,
+        ))
+        .chain(TEMPLATES.iter().map(|t| (t.title, t.blurb, Some(t.draft))));
+        for (title, blurb, draft) in cards {
             let size = Vec2::new(ui.available_width(), 56.0);
             let (rect, response) = ui.allocate_exact_size(size, Sense::click());
             let fill = if response.hovered() {
@@ -1180,19 +1207,22 @@ pub fn templates(ui: &mut Ui, area: Rect) -> Option<Picked> {
             p.text(
                 rect.left_top() + Vec2::new(14.0, 18.0),
                 Align2::LEFT_CENTER,
-                template.title,
+                title,
                 theme::bold(14.0),
                 theme::TEXT,
             );
             p.text(
                 rect.left_top() + Vec2::new(14.0, 38.0),
                 Align2::LEFT_CENTER,
-                template.blurb,
+                blurb,
                 theme::regular(12.5),
                 theme::QUIET,
             );
             if response.clicked() {
-                chosen = Some(Picked::Template((template.draft)()));
+                chosen = Some(match draft {
+                    Some(draft) => Picked::Template(draft()),
+                    None => Picked::FromDesktop,
+                });
             }
             ui.add_space(4.0);
         }

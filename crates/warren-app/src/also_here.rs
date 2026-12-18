@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashSet};
 use warren_core::config::{RawAction, RawKind, RawProject};
 use warren_core::model::ActionIndex;
 use warren_core::model::{ActionKind, Project, WhenLeaving};
-use warren_core::state::{ActionState, ProcessIdentity, Resource, State};
+use warren_core::state::{ActionState, ProcessIdentity, ProjectState, Resource, State};
 use warren_platform_windows::ShownWindow;
 use warren_platform_windows::apps::InstalledApp;
 use warren_platform_windows::parse::{exe_name, file_name, program_to_add};
@@ -31,29 +31,7 @@ pub fn loose(
     shown: Vec<ShownWindow>,
     installed: &[InstalledApp],
 ) -> Vec<Loose> {
-    let mut handles = HashSet::new();
-    let mut processes = HashSet::new();
-    if let Some(record) = state.project(&project.id) {
-        for action in record.actions.values() {
-            let ActionState::Applied { resources } = action else {
-                continue;
-            };
-            for resource in resources {
-                match resource {
-                    Resource::Window {
-                        process, window, ..
-                    } => {
-                        handles.insert(*window);
-                        processes.insert(*process);
-                    }
-                    Resource::Process { process, .. } => {
-                        processes.insert(*process);
-                    }
-                    Resource::Compose { .. } | Resource::Tunnel { .. } => {}
-                }
-            }
-        }
-    }
+    let (handles, processes) = owned(state.project(&project.id));
     // Its apps, even when Warren lost track of their windows.
     let apps: BTreeSet<String> = project
         .actions
@@ -64,6 +42,60 @@ pub fn loose(
         })
         .collect();
 
+    pick(shown, installed, &handles, &processes, &apps)
+}
+
+/// The programs with a window on this desktop that no project opened, for
+/// a new project made from them.
+pub fn open_here(state: &State, shown: Vec<ShownWindow>, installed: &[InstalledApp]) -> Vec<Loose> {
+    let mut handles = HashSet::new();
+    let mut processes = HashSet::new();
+    for record in state.projects.values() {
+        let (h, p) = owned(Some(record));
+        handles.extend(h);
+        processes.extend(p);
+    }
+    pick(shown, installed, &handles, &processes, &BTreeSet::new())
+}
+
+/// The windows and processes a project's record says are its own.
+fn owned(record: Option<&ProjectState>) -> (HashSet<u64>, HashSet<ProcessIdentity>) {
+    let mut handles = HashSet::new();
+    let mut processes = HashSet::new();
+    let resources = record
+        .into_iter()
+        .flat_map(|r| r.actions.values())
+        .filter_map(|action| match action {
+            ActionState::Applied { resources } => Some(resources),
+            _ => None,
+        })
+        .flatten();
+    for resource in resources {
+        match resource {
+            Resource::Window {
+                process, window, ..
+            } => {
+                handles.insert(*window);
+                processes.insert(*process);
+            }
+            Resource::Process { process, .. } => {
+                processes.insert(*process);
+            }
+            Resource::Compose { .. } | Resource::Tunnel { .. } => {}
+        }
+    }
+    (handles, processes)
+}
+
+/// One `Loose` per program among `shown`, leaving out the given windows,
+/// processes and programs.
+fn pick(
+    shown: Vec<ShownWindow>,
+    installed: &[InstalledApp],
+    handles: &HashSet<u64>,
+    processes: &HashSet<ProcessIdentity>,
+    apps: &BTreeSet<String>,
+) -> Vec<Loose> {
     let mut seen = BTreeSet::new();
     let mut found = Vec::new();
     for window in shown {
@@ -150,4 +182,45 @@ pub fn add(store: &Store, project: &Project, loose: &Loose) -> Result<(), String
         store.save_state(&state).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// Records the windows of a project just made from this desktop as its
+/// own, so it counts as running here. Each app action whose program is one
+/// of `adopt` gets that program's window. Warren never closes them: they
+/// stay open when the user leaves.
+pub fn adopt(store: &Store, project: &Project, adopt: &[Loose]) -> Result<(), String> {
+    let mut actions = std::collections::BTreeMap::new();
+    for (index, action) in project.actions.iter().enumerate() {
+        let ActionKind::App { program, .. } = &action.kind else {
+            continue;
+        };
+        if let Some(loose) = adopt
+            .iter()
+            .find(|l| l.program.eq_ignore_ascii_case(program))
+        {
+            actions.insert(
+                ActionIndex(index),
+                ActionState::Applied {
+                    resources: vec![Resource::Window {
+                        process: loose.process,
+                        window: loose.window,
+                        adopted: true,
+                    }],
+                },
+            );
+        }
+    }
+    if actions.is_empty() {
+        return Ok(());
+    }
+    let _lock = store.lock().map_err(|e| e.to_string())?;
+    let mut state = store.state().map_err(|e| e.to_string())?;
+    state.projects.insert(
+        project.id.clone(),
+        ProjectState {
+            desktop: None,
+            actions,
+        },
+    );
+    store.save_state(&state).map_err(|e| e.to_string())
 }

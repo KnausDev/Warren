@@ -354,6 +354,15 @@ impl App {
         }
     }
 
+    /// A new project made of the apps open on this desktop.
+    pub(crate) fn desktop_draft(&self) -> Draft {
+        Draft::from_desktop(also_here::open_here(
+            &self.state,
+            WindowsPlatform::new().windows_here(),
+            programs::installed().unwrap_or_default(),
+        ))
+    }
+
     /// How an open project relates to the desktop the user is on.
     fn place_of(&self, id: &ProjectId) -> flyout::Where {
         let on_its_desktop = self.on_desktop_of.as_ref() == Some(id);
@@ -484,6 +493,10 @@ impl App {
         if let Err(err) = self.store.save_project(&id, &raw) {
             editor.refuse(describe(&err), None);
             return None;
+        }
+        let adopt = std::mem::take(&mut editor.draft.adopt);
+        if let Err(err) = also_here::adopt(&self.store, &project, &adopt) {
+            self.warning = Some(err);
         }
         self.reload();
         Some(id)
@@ -1557,6 +1570,17 @@ impl eframe::App for App {
                 let area = ui.max_rect().shrink2(Vec2::new(18.0, 16.0));
                 match editor::templates(ui, area) {
                     Some(editor::Picked::Template(draft)) => {
+                        self.go(
+                            &ctx,
+                            Page::Edit(Box::new(Editor::new(
+                                draft,
+                                false,
+                                self.store.favorites_file(),
+                            ))),
+                        );
+                    }
+                    Some(editor::Picked::FromDesktop) => {
+                        let draft = self.desktop_draft();
                         self.go(
                             &ctx,
                             Page::Edit(Box::new(Editor::new(
