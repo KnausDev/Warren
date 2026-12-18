@@ -139,3 +139,25 @@ pub fn project_color(hex: &str) -> Color32 {
     };
     Color32::from_rgb(channel(1..3), channel(3..5), channel(5..7))
 }
+
+/// Warren's own icon, for the title bar and the taskbar.
+pub fn logo() -> Option<std::sync::Arc<eframe::egui::IconData>> {
+    static LOGO: std::sync::OnceLock<Option<std::sync::Arc<eframe::egui::IconData>>> =
+        std::sync::OnceLock::new();
+    LOGO.get_or_init(read_logo).clone()
+}
+
+fn read_logo() -> Option<std::sync::Arc<eframe::egui::IconData>> {
+    let decoder = png::Decoder::new(std::io::Cursor::new(include_bytes!(
+        "../assets/warren-256.png"
+    )));
+    let mut reader = decoder.read_info().ok()?;
+    let mut rgba = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut rgba).ok()?;
+    rgba.truncate(info.buffer_size());
+    Some(std::sync::Arc::new(eframe::egui::IconData {
+        rgba,
+        width: info.width,
+        height: info.height,
+    }))
+}

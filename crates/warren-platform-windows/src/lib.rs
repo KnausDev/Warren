@@ -21,6 +21,8 @@ mod run;
 #[cfg(windows)]
 mod service;
 #[cfg(windows)]
+mod shell;
+#[cfg(windows)]
 mod win32;
 
 pub use error::PlatformError;

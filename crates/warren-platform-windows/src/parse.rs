@@ -246,10 +246,63 @@ const STORE_ALIASES: &[(&str, &str)] = &[
     ("notepad.exe", "notepad.exe"),
 ];
 
+/// How an app action names a Store app: by its app ID, which Windows
+/// starts without a path, e.g. `shell:AppsFolder\Claude_abc123!Claude`.
+pub const STORE_APP_PREFIX: &str = "shell:AppsFolder\\";
+
+/// The app ID in a program setting that names a Store app.
+pub fn store_app_id(program: &str) -> Option<&str> {
+    let program = program.trim();
+    let head = program.get(..STORE_APP_PREFIX.len())?;
+    head.eq_ignore_ascii_case(STORE_APP_PREFIX)
+        .then(|| &program[STORE_APP_PREFIX.len()..])
+        .filter(|id| !id.is_empty())
+}
+
+/// A readable name from a Store app ID, for when Windows has no better
+/// one: `Microsoft.WindowsCalculator_8wekyb3d8bbwe!App` -> `WindowsCalculator`.
+pub fn store_app_name(id: &str) -> String {
+    let package = id.split(['_', '!']).next().unwrap_or(id);
+    package.rsplit('.').next().unwrap_or(package).to_owned()
+}
+
+/// The folder an Explorer window shows, from its `file:` address, e.g.
+/// `file:///C:/My%20Projects` -> `C:\My Projects`. Places that are not
+/// folders on disk (This PC, Home, Recycle Bin) have no such address.
+pub fn folder_from_url(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("file:")?;
+    let path = match rest.strip_prefix("///") {
+        Some(local) => local.to_owned(),
+        // A network share: file://server/share
+        None => format!("//{}", rest.strip_prefix("//")?),
+    };
+    let bytes = path.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = bytes
+            .get(i + 1..i + 3)
+            .and_then(|h| std::str::from_utf8(h).ok())
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        match (bytes[i], hex) {
+            (b'%', Some(byte)) => {
+                decoded.push(byte);
+                i += 3;
+            }
+            (byte, _) => {
+                decoded.push(byte);
+                i += 1;
+            }
+        }
+    }
+    let path = String::from_utf8(decoded).ok()?.replace('/', "\\");
+    (!path.is_empty()).then_some(path)
+}
+
 /// What to put in an app action to start the program running at `path`, or
-/// `None` when it can't be started that way (parts of Windows, most Store
-/// apps).
-pub fn program_to_add(path: &str) -> Option<String> {
+/// `None` when it can't be started that way (parts of Windows). Store apps
+/// are started by their app ID, when the process has one.
+pub fn program_to_add(path: &str, app_id: Option<&str>) -> Option<String> {
     let lower = path.to_ascii_lowercase().replace('/', "\\");
     let exe = file_name(&lower);
     if SHELL_PROGRAMS.contains(&exe) || lower.contains("\\windows\\systemapps\\") {
@@ -259,7 +312,8 @@ pub fn program_to_add(path: &str) -> Option<String> {
         return STORE_ALIASES
             .iter()
             .find(|(store, _)| *store == exe)
-            .map(|(_, alias)| (*alias).to_owned());
+            .map(|(_, alias)| (*alias).to_owned())
+            .or_else(|| app_id.map(|id| format!("{STORE_APP_PREFIX}{id}")));
     }
     Some(path.to_owned())
 }
@@ -469,21 +523,62 @@ mod tests {
     fn only_programs_that_start_can_be_added() {
         use super::program_to_add;
         let zed = r"C:\Users\me\AppData\Local\Programs\Zed\Zed.exe";
-        assert_eq!(program_to_add(zed).as_deref(), Some(zed));
-        assert_eq!(program_to_add(r"C:\Windows\explorer.exe"), None);
+        assert_eq!(program_to_add(zed, None).as_deref(), Some(zed));
+        assert_eq!(program_to_add(r"C:\Windows\explorer.exe", None), None);
         assert_eq!(
-            program_to_add(r"C:\Windows\SystemApps\Shell\Thing.exe"),
+            program_to_add(r"C:\Windows\SystemApps\Shell\Thing.exe", None),
             None
         );
         assert_eq!(
             program_to_add(
-                r"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal_1.0_x64\WindowsTerminal.exe"
+                r"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal_1.0_x64\WindowsTerminal.exe",
+                Some("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App")
             )
             .as_deref(),
             Some("wt.exe")
         );
+        let store = r"C:\Program Files\WindowsApps\Some.App_1.0\App.exe";
+        assert_eq!(program_to_add(store, None), None);
         assert_eq!(
-            program_to_add(r"C:\Program Files\WindowsApps\Some.App_1.0\App.exe"),
+            program_to_add(store, Some("Some.App_abc!App")).as_deref(),
+            Some(r"shell:AppsFolder\Some.App_abc!App")
+        );
+    }
+
+    #[test]
+    fn store_apps_are_named_by_their_app_id() {
+        use super::{store_app_id, store_app_name};
+        assert_eq!(
+            store_app_id(r"shell:appsfolder\Claude_abc!Claude"),
+            Some("Claude_abc!Claude")
+        );
+        assert_eq!(store_app_id(r"shell:AppsFolder\"), None);
+        assert_eq!(store_app_id(r"C:\Apps\x.exe"), None);
+        assert_eq!(store_app_name("Claude_abc!Claude"), "Claude");
+        assert_eq!(
+            store_app_name("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"),
+            "WindowsCalculator"
+        );
+    }
+
+    #[test]
+    fn explorer_addresses_become_folders() {
+        use super::folder_from_url;
+        assert_eq!(
+            folder_from_url("file:///C:/My%20Projects/app").as_deref(),
+            Some(r"C:\My Projects\app")
+        );
+        assert_eq!(
+            folder_from_url("file://nas/share/docs").as_deref(),
+            Some(r"\\nas\share\docs")
+        );
+        assert_eq!(
+            folder_from_url("file:///C:/Caf%C3%A9").as_deref(),
+            Some(r"C:\Café")
+        );
+        assert_eq!(folder_from_url(""), None);
+        assert_eq!(
+            folder_from_url("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"),
             None
         );
     }

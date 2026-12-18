@@ -389,7 +389,7 @@ impl Draft {
     pub fn from_desktop(open: Vec<Loose>) -> Self {
         let actions = open
             .iter()
-            .map(|l| DraftAction::with(RawKind::App, &l.program, WhenLeaving::Keep))
+            .map(|l| DraftAction::with(l.kind, &l.program, WhenLeaving::Keep))
             .collect();
         let mut draft = Self::new("New project", COLORS[1], actions);
         draft.own_desktop = false;

@@ -16,6 +16,7 @@ use winvd::Desktop;
 use crate::error::PlatformError;
 use crate::parse;
 use crate::run::{self, CREATE_NO_WINDOW};
+use crate::shell;
 use crate::win32::{self, AppWindow, RegistryRoot};
 
 /// How long to wait for an app's window to appear.
@@ -319,6 +320,9 @@ fn open_app(
     args: &[String],
     target: Option<GUID>,
 ) -> Result<Vec<Resource>, PlatformError> {
+    if let Some(app_id) = parse::store_app_id(program) {
+        return open_store_app(program, app_id, args, target);
+    }
     let exe = parse::exe_name(program);
     // Already open where the project lives: use that window instead of a
     // second copy. Only without arguments, which could ask for something
@@ -379,10 +383,61 @@ fn open_app(
 
 /// A window of `exe` on the project's desktop, or on the current desktop
 /// when the project has none. Windows pinned to every desktop don't count.
+/// Starts a Store app by its app ID. Its window belongs to the process
+/// Windows reports, which Warren did not start itself, so only the window
+/// is recorded.
+fn open_store_app(
+    program: &str,
+    app_id: &str,
+    args: &[String],
+    target: Option<GUID>,
+) -> Result<Vec<Resource>, PlatformError> {
+    let ours = |window: &AppWindow| {
+        win32::app_id(window.process.pid).is_some_and(|id| id.eq_ignore_ascii_case(app_id))
+    };
+    if args.is_empty()
+        && let Some(window) = open_on(target, ours)
+    {
+        win32::activate(window.handle);
+        return Ok(vec![Resource::Window {
+            process: window.process,
+            window: window.handle,
+            adopted: true,
+        }]);
+    }
+    let before = handles(&win32::app_windows());
+    let pid = shell::start_store_app(app_id, args).map_err(|e| PlatformError::Launch {
+        program: program.to_owned(),
+        source: std::io::Error::other(e.message()),
+    })?;
+    let window = wait_for_window(&before, Some(pid), None, false)
+        .or_else(|| {
+            win32::app_windows()
+                .into_iter()
+                .find(|w| !before.contains(&w.handle) && ours(w))
+        })
+        .or_else(|| win32::app_windows().into_iter().find(ours))
+        .ok_or_else(|| PlatformError::NoWindow(parse::store_app_name(app_id)))?;
+    let adopted = before.contains(&window.handle);
+    move_to(&window, target);
+    win32::activate(window.handle);
+    Ok(vec![Resource::Window {
+        process: window.process,
+        window: window.handle,
+        adopted,
+    }])
+}
+
 fn already_open(exe: &str, target: Option<GUID>) -> Option<AppWindow> {
+    open_on(target, |window| window.exe == exe)
+}
+
+/// The first app window on the target desktop (or the current one) that
+/// `wanted` picks.
+fn open_on(target: Option<GUID>, wanted: impl Fn(&AppWindow) -> bool) -> Option<AppWindow> {
     win32::app_windows().into_iter().find(|window| {
         let hwnd = win32::hwnd(window.handle);
-        window.exe == exe
+        wanted(window)
             && !winvd::is_pinned_window(hwnd).unwrap_or(false)
             && match target {
                 Some(id) => winvd::is_window_on_desktop(Desktop::from(id), hwnd).unwrap_or(false),

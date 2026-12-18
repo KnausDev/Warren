@@ -26,6 +26,9 @@ pub struct Icon {
 /// The icon of `program`: a full path, or a name found on PATH like `wt`
 /// or `code`. `size` is in pixels.
 pub fn program_icon(program: &str, size: u32) -> Option<Icon> {
+    if crate::parse::store_app_id(program).is_some() {
+        return file_icon(Path::new(program.trim()), size);
+    }
     let path = locate(program)?;
     file_icon(&path, size)
 }

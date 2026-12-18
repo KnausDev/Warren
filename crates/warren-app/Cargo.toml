@@ -16,6 +16,9 @@ path = "src/main.rs"
 [lints.clippy]
 unwrap_used = "deny"
 
+[build-dependencies]
+embed-resource = "3"
+
 [dependencies]
 warren-core = { path = "../warren-core" }
 warren-store = { path = "../warren-store" }

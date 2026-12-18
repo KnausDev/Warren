@@ -6,11 +6,15 @@ use std::path::{Path, PathBuf};
 use std::{env, fs};
 
 use windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW;
+use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, IPersistFile,
     STGM_READ,
 };
-use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+use windows::Win32::UI::Shell::{
+    BHID_EnumItems, IEnumShellItems, IShellItem, IShellLinkW, SHCreateItemFromParsingName, SIGDN,
+    SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING, ShellLink,
+};
 use windows::core::{HSTRING, Interface};
 
 /// A program from a Start menu shortcut.
@@ -47,6 +51,7 @@ pub fn installed_apps() -> Vec<InstalledApp> {
         })
         .collect();
     apps.extend(store_apps(&apps));
+    apps.extend(packaged_apps(&apps));
     apps.sort_by_key(|app| app.name.to_lowercase());
     apps
 }
@@ -137,4 +142,70 @@ fn store_apps(found: &[InstalledApp]) -> Vec<InstalledApp> {
             arguments: String::new(),
         })
         .collect()
+}
+
+/// Store apps, started by their app ID. Ones already listed through an
+/// alias on PATH, or under a name already taken, are left out.
+fn packaged_apps(found: &[InstalledApp]) -> Vec<InstalledApp> {
+    let aliased = |id: &str| {
+        let id = id.to_ascii_lowercase();
+        found.iter().any(|app| app.program == "wt") && id.starts_with("microsoft.windowsterminal")
+            || found.iter().any(|app| app.program == "notepad")
+                && id.starts_with("microsoft.windowsnotepad")
+    };
+    let mut apps = Vec::new();
+    // SAFETY: COM calls on live objects; each string the shell hands back
+    // is copied, then freed once.
+    unsafe {
+        let Ok(folder) = SHCreateItemFromParsingName::<_, _, IShellItem>(
+            &HSTRING::from("shell:AppsFolder"),
+            None,
+        ) else {
+            return apps;
+        };
+        let Ok(items) = folder.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) else {
+            return apps;
+        };
+        loop {
+            let mut item = [None];
+            let mut fetched = 0;
+            if items.Next(&mut item, Some(&mut fetched)).is_err() || fetched == 0 {
+                break;
+            }
+            let Some(item) = item[0].take() else {
+                break;
+            };
+            let (Some(id), Some(name)) = (
+                display_name(&item, SIGDN_PARENTRELATIVEPARSING),
+                display_name(&item, SIGDN_NORMALDISPLAY),
+            ) else {
+                continue;
+            };
+            // Store apps have IDs like `Publisher.App_hash!App`; anything
+            // else is a desktop program, listed through its shortcut.
+            if !id.contains('!') || id.contains('\\') || aliased(&id) {
+                continue;
+            }
+            if found.iter().any(|app| app.name.eq_ignore_ascii_case(&name)) {
+                continue;
+            }
+            apps.push(InstalledApp {
+                name,
+                program: format!("{}{id}", crate::parse::STORE_APP_PREFIX),
+                arguments: String::new(),
+            });
+        }
+    }
+    apps
+}
+
+/// SAFETY: `item` must be a live shell item.
+unsafe fn display_name(item: &IShellItem, kind: SIGDN) -> Option<String> {
+    // SAFETY: the shell allocates the string; it is copied, then freed.
+    unsafe {
+        let text = item.GetDisplayName(kind).ok()?;
+        let copy = text.to_string().ok();
+        CoTaskMemFree(Some(text.0 as *const _));
+        copy
+    }
 }
