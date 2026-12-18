@@ -105,9 +105,9 @@ fn pixels(bitmap: HBITMAP) -> Option<Icon> {
     if lines != height {
         return None;
     }
-    let has_alpha = bgra.chunks_exact(4).any(|p| p[3] != 0);
+    let has_alpha = bgra.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
     let mut rgba = bgra;
-    for pixel in rgba.chunks_exact_mut(4) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
         if !has_alpha {
             // An old-style icon without an alpha channel: fully opaque.
