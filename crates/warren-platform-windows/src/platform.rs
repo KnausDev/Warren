@@ -379,7 +379,7 @@ fn open_app(
     if let Some(app_id) = parse::store_app_id(program) {
         return open_store_app(program, app_id, args, target);
     }
-    let exe = parse::exe_name(program);
+    let exe = parse::window_exe(&parse::exe_name(program)).to_owned();
     // Already open where the project lives: use that window instead of a
     // second copy. Only without arguments, which could ask for something
     // the open window does not show (another folder, another tab).

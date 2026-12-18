@@ -223,6 +223,16 @@ pub fn exe_name(program: &str) -> String {
     }
 }
 
+/// The executable that owns the windows of `exe`. Some programs are
+/// launchers: `wt.exe` hands the request to `WindowsTerminal.exe`, which may
+/// already be running and opens the new window in that process.
+pub fn window_exe(exe: &str) -> &str {
+    match exe {
+        "wt.exe" => "windowsterminal.exe",
+        other => other,
+    }
+}
+
 /// Tiling window managers that move windows on their own and can undo what
 /// Warren arranges, by executable name.
 pub const TILING_WINDOW_MANAGERS: [(&str, &str); 3] = [
@@ -682,6 +692,8 @@ mod tests {
         );
         assert_eq!(exe_name("notepad"), "notepad.exe");
         assert_eq!(exe_name(r"C:\Apps\Zed.exe"), "zed.exe");
+        assert_eq!(window_exe("wt.exe"), "windowsterminal.exe");
+        assert_eq!(window_exe("zed.exe"), "zed.exe");
     }
 
     #[test]
