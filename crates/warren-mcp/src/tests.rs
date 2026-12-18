@@ -61,6 +61,7 @@ fn says_hello_and_lists_its_tools() {
         .unwrap_or_default();
     assert!(names.contains(&"save_project"));
     assert!(names.contains(&"config_reference"));
+    assert!(names.contains(&"switch_project") && names.contains(&"stop_project"));
 }
 
 #[test]
@@ -117,6 +118,10 @@ fn mistakes_come_back_as_text_the_assistant_can_fix() {
     assert!(!dir.join("projects/x.toml").exists());
 
     let (_, failed) = tool(&store, "get_project", json!({ "id": "../secret" }));
+    assert!(failed);
+
+    // Never reaches the app for a project that doesn't exist.
+    let (_, failed) = tool(&store, "switch_project", json!({ "id": "nothing-here" }));
     assert!(failed);
     let _ = fs::remove_dir_all(&dir);
 }

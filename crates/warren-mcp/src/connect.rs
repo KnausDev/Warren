@@ -84,6 +84,9 @@ pub fn write_bundle(exe: &Path, out: &Path) -> io::Result<()> {
             { "name": "delete_project", "description": "Delete a project (recoverable)" },
             { "name": "list_ssh_hosts", "description": "SSH host aliases" },
             { "name": "list_burrow_tunnels", "description": "Burrow SSH tunnels" },
+            { "name": "workspace_status", "description": "What is open now" },
+            { "name": "switch_project", "description": "Switch to a project" },
+            { "name": "stop_project", "description": "Stop a project" },
         ],
         "compatibility": { "platforms": ["win32"] },
     });

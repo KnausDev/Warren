@@ -12,6 +12,8 @@ pub mod burrow;
 #[cfg(windows)]
 mod burrow_client;
 #[cfg(windows)]
+pub mod launch;
+#[cfg(windows)]
 mod pipe;
 #[cfg(windows)]
 pub use pipe::{Server, send, watch};
