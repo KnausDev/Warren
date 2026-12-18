@@ -70,6 +70,18 @@ links to Burrow when it is not installed. Warren starts Burrow without its
 window if it isn't running, and with `when_leaving = "stop"` switches the
 tunnel off again.
 
+## Hotkey
+
+Press **Ctrl+Alt+W** anywhere to open Warren at the mouse pointer. Pick
+another key in `~/.config/warren/settings.toml`:
+
+```toml
+hotkey = "Win+Shift+Space"   # or "" to turn it off
+```
+
+Warren reads it when it starts. If another app already owns the keys,
+Warren says so at the top of its window.
+
 ## Let AI set up projects
 
 Warren serves MCP, so Claude or Codex can create and edit projects for you
