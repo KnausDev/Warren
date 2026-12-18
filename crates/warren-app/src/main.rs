@@ -20,6 +20,8 @@ mod flyout;
 #[cfg(windows)]
 mod hotkey;
 #[cfg(windows)]
+mod icons;
+#[cfg(windows)]
 mod programs;
 #[cfg(windows)]
 mod system;

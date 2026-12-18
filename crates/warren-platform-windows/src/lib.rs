@@ -11,6 +11,8 @@ pub mod parse;
 #[cfg(windows)]
 pub mod apps;
 #[cfg(windows)]
+pub mod icons;
+#[cfg(windows)]
 mod platform;
 #[cfg(windows)]
 mod run;
