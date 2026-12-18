@@ -250,7 +250,7 @@ fn action_row(
     false
 }
 
-fn leaving_words(when: WhenLeaving) -> &'static str {
+pub fn leaving_words(when: WhenLeaving) -> &'static str {
     match when {
         WhenLeaving::Keep => "stays when you leave",
         WhenLeaving::Close => "closes when you leave",
@@ -302,7 +302,7 @@ pub fn describe(step: &ProjectAction) -> (String, String) {
 }
 
 /// Names people know for programs usually started by their short name.
-fn friendly_name(program: &str) -> String {
+pub fn friendly_name(program: &str) -> String {
     let known = match program.to_lowercase().as_str() {
         "wt" => "Windows Terminal",
         "code" => "VS Code",

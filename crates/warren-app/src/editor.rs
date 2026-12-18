@@ -142,14 +142,61 @@ impl DraftAction {
         Ok(raw)
     }
 
-    /// One line for the action list.
-    fn summary(&self) -> String {
+    /// A short name for the action list, like "Zed" or "example.dev".
+    fn title(&self) -> String {
         let main = self.main.trim();
         if main.is_empty() {
-            "(not filled in yet)".to_owned()
-        } else {
-            main.to_owned()
+            return kind_label(self.kind).to_owned();
         }
+        let last = |text: &str| {
+            text.trim_end_matches(['/', '\\'])
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or(text)
+                .to_owned()
+        };
+        match self.kind {
+            RawKind::App => {
+                let file = last(main);
+                let stem = file.strip_suffix(".exe").unwrap_or(&file);
+                crate::flyout::friendly_name(stem)
+            }
+            RawKind::Website => main
+                .split("://")
+                .nth(1)
+                .unwrap_or(main)
+                .split('/')
+                .next()
+                .unwrap_or(main)
+                .to_owned(),
+            RawKind::SteamGame => format!("Steam game {main}"),
+            RawKind::Open => last(main),
+            RawKind::Compose => "Docker containers".to_owned(),
+            RawKind::Tunnel | RawKind::Command => main.to_owned(),
+        }
+    }
+
+    /// What it is, where it runs, and what happens when leaving.
+    fn detail(&self) -> String {
+        let kind = match self.kind {
+            RawKind::App => "App",
+            RawKind::Website => "Website",
+            RawKind::SteamGame => "Steam",
+            RawKind::Open => "File or folder",
+            RawKind::Tunnel => "SSH tunnel",
+            RawKind::Compose => "Containers",
+            RawKind::Command => "Command",
+        };
+        let on = self.on.trim();
+        let on = if on.is_empty() || !runs_elsewhere(self.kind) {
+            String::new()
+        } else {
+            format!(" on {on}")
+        };
+        format!(
+            "{kind}{on} · {}",
+            crate::flyout::leaving_words(self.when_leaving)
+        )
     }
 }
 
@@ -278,6 +325,37 @@ impl Draft {
             own_desktop: true,
             actions,
         }
+    }
+
+    /// What switching to and away from the project does, in one paragraph.
+    fn story(&self) -> String {
+        if self.actions.is_empty() {
+            return "Nothing opens yet.".to_owned();
+        }
+        let names = |items: Vec<String>| match items.len() {
+            0 => String::new(),
+            1 => items[0].clone(),
+            n => format!("{} and {}", items[..n - 1].join(", "), items[n - 1]),
+        };
+        let all = names(self.actions.iter().map(DraftAction::title).collect());
+        let mut text = format!("When you switch here: {all} open.");
+        let undone: Vec<String> = self
+            .actions
+            .iter()
+            .filter(|a| a.when_leaving.undoes())
+            .map(DraftAction::title)
+            .collect();
+        if undone.is_empty() {
+            text.push_str(" When you leave, everything stays open.");
+        } else if undone.len() == self.actions.len() {
+            text.push_str(" When you leave, everything closes.");
+        } else {
+            text.push_str(&format!(
+                " When you leave: {} close, the rest stays.",
+                names(undone)
+            ));
+        }
+        text
     }
 
     pub fn to_raw(&self) -> Result<RawProject, (Option<usize>, String)> {
@@ -443,7 +521,7 @@ impl Editor {
 
         self.header(ui, header.shrink2(Vec2::new(18.0, 12.0)));
         let body = body.shrink(10.0);
-        let (left, right) = body.split_left_right_at_x(body.left() + 280.0);
+        let (left, right) = body.split_left_right_at_x(body.left() + 300.0);
         self.action_list(ui, left);
         let right = right.with_min_x(right.left() + 10.0);
         theme_card(ui, right);
@@ -482,7 +560,18 @@ impl Editor {
             ui.label(RichText::new(title).font(theme::bold(17.0)));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                field(ui, &mut self.draft.name, 260.0, "Name");
+                let (badge, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
+                ui.painter()
+                    .rect_filled(badge, 6.0, theme::project_color(&self.draft.color));
+                ui.painter().text(
+                    badge.center(),
+                    Align2::CENTER_CENTER,
+                    self.draft.initials.trim(),
+                    theme::bold(14.0),
+                    Color32::WHITE,
+                );
+                ui.add_space(4.0);
+                field(ui, &mut self.draft.name, 240.0, "Name");
                 field(ui, &mut self.draft.initials, 56.0, "AB");
                 ui.add_space(8.0);
                 for color in COLORS {
@@ -515,19 +604,19 @@ impl Editor {
         let open = self.open;
         ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
             ui.label(
-                RichText::new("When you switch to it, Warren will:")
+                RichText::new("What opens, in this order")
                     .font(theme::regular(13.0))
                     .color(theme::QUIET),
             );
             ui.add_space(4.0);
-            let list_height = area.height() - 84.0;
+            let list_height = area.height() - 150.0;
             ScrollArea::vertical()
                 .id_salt("actions")
                 .max_height(list_height)
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
                     for (i, action) in self.draft.actions.iter().enumerate() {
-                        let size = Vec2::new(ui.available_width(), 46.0);
+                        let size = Vec2::new(ui.available_width(), 48.0);
                         let (rect, response) = ui.allocate_exact_size(size, Sense::click());
                         let selected = self.selected == Some(i);
                         let fill = if selected {
@@ -538,19 +627,36 @@ impl Editor {
                             theme::white(8)
                         };
                         ui.painter().rect_filled(rect, 5.0, fill);
-                        let p = ui.painter();
-                        p.text(
-                            rect.left_top() + Vec2::new(10.0, 14.0),
-                            Align2::LEFT_CENTER,
-                            format!("{}. {}", i + 1, kind_label(action.kind)),
-                            theme::bold(13.0),
+                        if selected {
+                            ui.painter().rect_filled(
+                                Rect::from_min_size(
+                                    rect.left_top() + Vec2::new(0.0, 12.0),
+                                    Vec2::new(3.0, 24.0),
+                                ),
+                                2.0,
+                                theme::ACCENT,
+                            );
+                        }
+                        let width = rect.width() - 36.0;
+                        let title = crate::flyout::one_line(
+                            ui,
+                            &format!("{}. {}", i + 1, action.title()),
+                            theme::bold(13.5),
                             theme::TEXT,
+                            width,
                         );
-                        p.text(
-                            rect.left_top() + Vec2::new(10.0, 32.0),
-                            Align2::LEFT_CENTER,
-                            clip(&action.summary(), 34),
+                        let detail = crate::flyout::one_line(
+                            ui,
+                            &action.detail(),
                             theme::regular(12.0),
+                            theme::QUIET,
+                            width,
+                        );
+                        let p = ui.painter();
+                        p.galley(rect.left_top() + Vec2::new(12.0, 6.0), title, theme::TEXT);
+                        p.galley(
+                            rect.left_top() + Vec2::new(12.0, 27.0),
+                            detail,
                             theme::QUIET,
                         );
                         if response.clicked() {
@@ -563,8 +669,10 @@ impl Editor {
                 ui.horizontal(|ui| {
                     let mut added = None;
                     ComboBox::from_id_salt("add action")
-                        .selected_text(RichText::new("+ Add").font(theme::regular(13.0)))
-                        .width(90.0)
+                        .selected_text(
+                            RichText::new("+ Add something to open").font(theme::regular(13.0)),
+                        )
+                        .width(180.0)
                         .show_ui(ui, |ui| {
                             for kind in RawKind::ALL {
                                 if ui.selectable_label(false, kind_label(kind)).clicked() {
@@ -605,6 +713,12 @@ impl Editor {
                     }
                 });
             });
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(self.draft.story())
+                    .font(theme::regular(12.0))
+                    .color(theme::QUIET),
+            );
             if open {
                 ui.label(
                     RichText::new(
@@ -676,14 +790,6 @@ impl Editor {
 
 fn button(text: &str) -> egui::Button<'_> {
     egui::Button::new(RichText::new(text).font(theme::regular(13.0))).min_size(Vec2::new(0.0, 34.0))
-}
-
-fn clip(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
-        text.to_owned()
-    } else {
-        format!("{}…", text.chars().take(max - 1).collect::<String>())
-    }
 }
 
 fn theme_card(ui: &Ui, rect: Rect) {
