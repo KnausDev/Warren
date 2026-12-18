@@ -64,7 +64,7 @@ Every action also takes `ports`, `shutdown` (`graceful` or `force`),
 
 ### Tunnels
 
-A `tunnel` action switches on a tunnel of [Burrow SSH](https://github.com/KnausDev/burrow-ssh)
+A `tunnel` action switches on a tunnel of [Burrow SSH](https://apps.microsoft.com/detail/9P9TM0FBQH6N)
 by its name. The editor lists Burrow's tunnels from its `tunnels.toml`, or
 links to Burrow when it is not installed. Warren starts Burrow without its
 window if it isn't running, and with `when_leaving = "stop"` switches the
