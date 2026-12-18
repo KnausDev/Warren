@@ -10,7 +10,6 @@
 #       which signs it. Needs makeappx.exe from the Windows SDK. -Name,
 #       -Publisher and -PublisherDisplayName override the manifest's
 #       identity, e.g. for a fork with its own Store listing.
-#Requires -Version 7
 param(
     [string]$Name,
     [string]$Publisher,
