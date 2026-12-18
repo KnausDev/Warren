@@ -65,6 +65,10 @@ pub struct Project {
     /// `#rrggbb`
     pub color: String,
     pub own_desktop: bool,
+    /// Goes straight to the project from any app, e.g. "Ctrl+Alt+1".
+    pub hotkey: Option<String>,
+    /// Environment variables for what the project starts.
+    pub env: std::collections::BTreeMap<String, String>,
     pub actions: Vec<Action>,
 }
 

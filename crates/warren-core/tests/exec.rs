@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use warren_core::config::parse_project;
-use warren_core::exec::{Outcome, Platform, execute, reconcile};
+use warren_core::exec::{Outcome, Place, Platform, execute, reconcile};
 use warren_core::model::{Action, ActionIndex, ActionKind, Host, ProjectId};
 use warren_core::plan::{Catalog, UndoReason, plan_stop, plan_switch};
 use warren_core::state::{ActionState, ProcessIdentity, ProjectStatus, Resource, State, World};
@@ -43,11 +43,8 @@ impl Platform for Fake {
         Ok(())
     }
 
-    fn apply(
-        &mut self,
-        action: &Action,
-        desktop: Option<&str>,
-    ) -> Result<Vec<Resource>, FakeError> {
+    fn apply(&mut self, action: &Action, place: &Place<'_>) -> Result<Vec<Resource>, FakeError> {
+        let desktop = place.desktop;
         if let ActionKind::App { program, .. } = &action.kind
             && program == "broken"
         {

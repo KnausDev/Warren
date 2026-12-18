@@ -11,6 +11,7 @@
 
 pub mod config;
 pub mod exec;
+pub mod hotkey;
 pub mod model;
 pub mod plan;
 pub mod state;
