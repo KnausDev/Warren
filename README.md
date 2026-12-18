@@ -85,6 +85,26 @@ health_url = "http://localhost:8000/up"
 A yellow dot means starting, a red one means something is down; the tray
 icon shows it too.
 
+### Environment variables
+
+A project's `[env]` goes to every app, command, service and container it
+starts, here and over SSH (Store apps excepted: Windows starts those). It
+sits above the actions, and the editor has it next to the hotkey.
+
+```toml
+name = "My App"
+
+[env]
+APP_ENV = "local"
+DATABASE_URL = "postgres://localhost/my_app"
+
+[[actions]]
+kind = "service"
+run = "npm run dev"
+```
+
+The file is plain text: keep passwords and keys out of it.
+
 ### Services
 
 A `service` is a command that keeps running while the project is open: a

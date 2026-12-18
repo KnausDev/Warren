@@ -847,6 +847,7 @@ mod tests {
             start_command: None,
             stop_command: None,
             health_url: None,
+            env: Default::default(),
         }
     }
 

@@ -147,6 +147,21 @@ pub fn compose_project_name(dir: &str) -> String {
         .collect()
 }
 
+/// `export` for a project's variables, to put before a command run by a
+/// POSIX shell on another computer: `export A='1' B='it'\''s';`. Empty when
+/// there are none. Names were checked when the project was read.
+pub fn export_env<'a>(env: impl IntoIterator<Item = (&'a String, &'a String)>) -> String {
+    let parts: Vec<String> = env
+        .into_iter()
+        .map(|(name, value)| format!("{name}='{}'", value.replace('\'', "'\\''")))
+        .collect();
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("export {};", parts.join(" "))
+    }
+}
+
 /// A folder for a POSIX shell, in double quotes, with a leading `~` turned
 /// into `$HOME` so it still expands.
 pub fn shell_dir(dir: &str) -> String {
@@ -559,6 +574,18 @@ mod tests {
             store_app_name("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"),
             "WindowsCalculator"
         );
+    }
+
+    #[test]
+    fn env_is_exported_with_quotes() {
+        use super::export_env;
+        let env: std::collections::BTreeMap<String, String> = [
+            ("A".to_owned(), "1".to_owned()),
+            ("B".to_owned(), "it's $HOME".to_owned()),
+        ]
+        .into();
+        assert_eq!(export_env(&env), r"export A='1' B='it'\''s $HOME';");
+        assert_eq!(export_env(&std::collections::BTreeMap::new()), "");
     }
 
     #[test]

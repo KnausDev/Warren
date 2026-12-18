@@ -38,7 +38,12 @@ fn jobs() -> &'static Mutex<HashMap<u32, Job>> {
 
 /// Starts `run` in `dir` on `host` and keeps it running. Its output goes to
 /// a log file. Fails when it ends within the first seconds.
-pub fn start(host: &Host, run: &str, dir: Option<&str>) -> Result<Vec<Resource>, PlatformError> {
+pub fn start(
+    host: &Host,
+    run: &str,
+    dir: Option<&str>,
+    env: &std::collections::BTreeMap<String, String>,
+) -> Result<Vec<Resource>, PlatformError> {
     let what = format!("the service `{run}`");
     let log_path = log_file(run, dir);
     let log = File::create(&log_path).map_err(|source| PlatformError::Launch {
@@ -53,16 +58,20 @@ pub fn start(host: &Host, run: &str, dir: Option<&str>) -> Result<Vec<Resource>,
     let mut command = match host {
         Host::Local => {
             let mut command = Command::new("cmd");
-            command.arg("/D").arg("/C").raw_arg(run);
+            command.arg("/D").arg("/C").raw_arg(run).envs(env);
             if let Some(dir) = dir {
                 command.current_dir(expand_home(dir));
             }
             command
         }
         Host::Ssh(alias) => {
+            let exports = crate::parse::export_env(env);
             let remote = match dir {
-                Some(dir) => format!("{REMOTE_PATH_PREFIX} cd {} && {run}", shell_dir(dir)),
-                None => format!("{REMOTE_PATH_PREFIX} {run}"),
+                Some(dir) => format!(
+                    "{REMOTE_PATH_PREFIX} {exports} cd {} && {run}",
+                    shell_dir(dir)
+                ),
+                None => format!("{REMOTE_PATH_PREFIX} {exports} {run}"),
             };
             let mut command = Command::new("ssh");
             // -tt: a terminal on the other side, so the command ends when
