@@ -155,11 +155,15 @@ Warren ships as one MSIX package: the tray app and the Command Palette
 extension.
 
 ```powershell
+# All need the Windows SDK.
 # Try it: registers the package for you (needs Developer Mode, unsigned).
 .\packaging\build.ps1 -Install
 
-# For the Microsoft Store: makes target\msix\Warren.msix (needs the Windows SDK).
-.\packaging\build.ps1 -Version 0.2.0.0
+# For the Microsoft Store: makes target\msix\Warren_<version>_x64.msix.
+.\packaging\build.ps1
+
+# For testers outside the Store: the same, signed with a test certificate.
+.\packaging\build.ps1 -Sign
 ```
 
 `cargo run -p warren-app` runs it without a package. Start with Windows then

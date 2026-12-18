@@ -5,17 +5,24 @@
 #       Registers the package for the current user from its folder, to try
 #       it. Needs Developer Mode, because the package is not signed.
 #
-#   .\packaging\build.ps1 -Version 1.2.3.0
-#       Makes target\msix\Warren.msix to upload to the Microsoft Store,
-#       which signs it. Needs makeappx.exe from the Windows SDK. -Name,
-#       -Publisher and -PublisherDisplayName override the manifest's
-#       identity, e.g. for a fork with its own Store listing.
+#   .\packaging\build.ps1
+#       Makes target\msix\Warren_<version>_x64.msix to upload to the
+#       Microsoft Store, which signs it. Needs the Windows SDK. The version
+#       comes from Cargo.toml unless -Version gives one. -Name, -Publisher
+#       and -PublisherDisplayName override the manifest's identity, e.g. for
+#       a fork with its own Store listing.
+#
+#   .\packaging\build.ps1 -Sign
+#       The same, signed with a test certificate for installing outside the
+#       Store. The certificate is made once and kept in your certificate
+#       store; target\msix\Warren-test.cer is what testers trust first.
 param(
     [string]$Name,
     [string]$Publisher,
     [string]$PublisherDisplayName,
     [string]$Version,
-    [switch]$Install
+    [switch]$Install,
+    [switch]$Sign
 )
 $ErrorActionPreference = 'Stop'
 
@@ -28,6 +35,14 @@ function Invoke-Native {
 }
 
 $root = Split-Path $PSScriptRoot
+$sdk = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\makeappx.exe" -ErrorAction Ignore |
+    Sort-Object FullName -Descending | Select-Object -First 1 | Split-Path
+if (-not $sdk) { throw 'Install the Windows SDK, it has makeappx, makepri and signtool.' }
+if (-not $Version) {
+    # The Store wants four numbers, the last one 0.
+    $line = Select-String -Path (Join-Path $root 'Cargo.toml') -Pattern '^version\s*=\s*"(.+)"' | Select-Object -First 1
+    $Version = "$($line.Matches[0].Groups[1].Value).0"
+}
 $stage = Join-Path $root 'target\msix\package'
 $palette = Join-Path $root 'crates\warren-command-palette'
 
@@ -57,8 +72,13 @@ Copy-Item (Join-Path $palette 'metadata\*.winmd') $stage
 if ($Name) { $manifest.Package.Identity.Name = $Name }
 if ($Publisher) { $manifest.Package.Identity.Publisher = $Publisher }
 if ($PublisherDisplayName) { $manifest.Package.Properties.PublisherDisplayName = $PublisherDisplayName }
-if ($Version) { $manifest.Package.Identity.Version = $Version }
+$manifest.Package.Identity.Version = $Version
 $manifest.Save((Join-Path $stage 'AppxManifest.xml'))
+
+# Lets Windows pick the picture of the right size.
+$config = Join-Path $root 'target\msix\priconfig.xml'
+Invoke-Native "$sdk\makepri.exe" createconfig /cf $config /dq en-US /pv 10.0.0 /o | Out-Null
+Invoke-Native "$sdk\makepri.exe" new /pr $stage /cf $config /mn (Join-Path $stage 'AppxManifest.xml') /of (Join-Path $stage 'resources.pri') /o | Out-Null
 
 if ($Install) {
     Add-AppxPackage -Register (Join-Path $stage 'AppxManifest.xml')
@@ -66,12 +86,26 @@ if ($Install) {
     return
 }
 
-$makeappx = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\makeappx.exe" -ErrorAction Ignore |
-    Sort-Object FullName -Descending |
-    Select-Object -First 1
-if (-not $makeappx) {
-    throw 'makeappx.exe not found. Install the Windows SDK, or use -Install to try the package.'
+$msix = Join-Path $root "target\msix\Warren_${Version}_x64.msix"
+Invoke-Native "$sdk\makeappx.exe" pack /o /d $stage /p $msix | Out-Null
+if (-not $Sign) {
+    Write-Host "Made $msix. Upload it in Partner Center, under Packages."
+    return
 }
-$msix = Join-Path $root 'target\msix\Warren.msix'
-Invoke-Native $makeappx.FullName pack /o /d $stage /p $msix
-Write-Host "Made $msix"
+
+# A package installs only if its signer is the publisher in the manifest.
+$publisher = $manifest.Package.Identity.Publisher
+$cert = Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert |
+    Where-Object { $_.Subject -eq $publisher -and $_.NotAfter -gt (Get-Date) } |
+    Select-Object -First 1
+if (-not $cert) {
+    $cert = New-SelfSignedCertificate -Type Custom -Subject $publisher `
+        -KeyUsage DigitalSignature -FriendlyName 'Warren Workspaces test signing' `
+        -CertStoreLocation Cert:\CurrentUser\My `
+        -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
+}
+Invoke-Native "$sdk\signtool.exe" sign /fd SHA256 /sha1 $cert.Thumbprint $msix | Out-Null
+$cer = Join-Path $root 'target\msix\Warren-test.cer'
+Export-Certificate -Cert $cert -FilePath $cer | Out-Null
+Write-Host "Made $msix, signed for testing."
+Write-Host "Testers first trust $cer (Local Machine > Trusted People), then open the .msix."
