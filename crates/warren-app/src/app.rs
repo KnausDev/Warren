@@ -131,6 +131,8 @@ enum Action {
     Edit(ProjectId),
     /// Add a program that is open on the project's desktop to the project.
     AddToProject(ProjectId, Loose),
+    /// Back to the user's own desktop, outside every project.
+    Home,
     Quit,
     Hide,
 }
@@ -153,6 +155,8 @@ struct App {
     page: Page,
     /// Something running that works against Warren, like a tiling window manager.
     warning: Option<String>,
+    /// Today's time for the flyout, and when it was read.
+    today: Option<(Instant, Vec<warren_core::time::ProjectTime>)>,
     /// Why the global hotkey does not work, shown with the other warnings.
     hotkey_problem: Option<String>,
     /// The global hotkey, while it is registered.
@@ -287,6 +291,7 @@ impl App {
             job: None,
             page: Page::List,
             warning: None,
+            today: None,
             hotkey_problem: None,
             hotkey: None,
             project_keys: Vec::new(),
@@ -715,6 +720,25 @@ impl App {
             Action::AddToProject(id, loose) => self.act_add_here(id, loose),
             Action::Quit => self.handle(ctx, Request::Quit),
             Action::Hide => self.hide(ctx),
+            Action::Home => self.go_home(ctx),
+        }
+    }
+
+    /// Shows the desktop the user last used outside every project. Opens
+    /// and closes nothing.
+    fn go_home(&mut self, ctx: &egui::Context) {
+        let platform = WindowsPlatform::new();
+        let last = std::fs::read_to_string(warren_store::home_desktop_file()).ok();
+        let home = self
+            .state
+            .home_desktop(&platform.desktops(), last.as_deref().map(str::trim));
+        match home.map(|desktop| platform.switch_to(&desktop)) {
+            Some(Ok(())) => {
+                self.warning = None;
+                self.hide(ctx);
+            }
+            Some(Err(err)) => self.warning = Some(format!("Can't go home: {err}")),
+            None => self.warning = Some("Every desktop belongs to a project.".to_owned()),
         }
     }
 
@@ -921,6 +945,14 @@ impl App {
 
     /// The project the user is in, or the search results while typing.
     fn body(&mut self, ui: &mut Ui, area: Rect) -> Option<Action> {
+        if self.snapshots.is_none()
+            && self
+                .today
+                .as_ref()
+                .is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(30))
+        {
+            self.today = Some((Instant::now(), time_page::today()));
+        }
         let catalog = match &self.catalog {
             Ok(catalog) => catalog,
             Err(err) => {
@@ -1015,6 +1047,9 @@ impl App {
                     ui.add_space(2.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                        if self.on_desktop_of.is_some() && flyout::home_chip(ui).clicked() {
+                            action = Some(Action::Home);
+                        }
                         for project in &others {
                             let open = self.state.status(project) != ProjectStatus::Stopped;
                             if flyout::chip(ui, project, open).clicked() && !busy {
@@ -1061,6 +1096,10 @@ impl App {
                             .color(theme::QUIET),
                         );
                     }
+                }
+                if let Some((_, today)) = &self.today {
+                    ui.add_space(16.0);
+                    time_page::today_section(ui, catalog, today, focus.map(|p| &p.id));
                 }
             });
         });

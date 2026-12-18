@@ -538,7 +538,7 @@ impl App {
             ui.horizontal_centered(|ui| {
                 let new =
                     egui::Button::new(RichText::new("+ New project").font(theme::regular(14.0)))
-                        .min_size(Vec2::new(150.0, 32.0));
+                        .min_size(Vec2::new(0.0, 32.0));
                 if ui.add(new).clicked() {
                     action = Some(WindowAction::Page(WindowPage::Add));
                 }

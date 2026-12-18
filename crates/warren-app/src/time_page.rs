@@ -261,3 +261,66 @@ fn quiet(ui: &mut Ui, text: &str) {
             .color(theme::QUIET),
     );
 }
+
+/// Today's time, per project, most first.
+pub fn today() -> Vec<ProjectTime> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let day = local_day(now, WindowsPlatform::new().utc_offset_minutes());
+    warren_store::time::read_segments(&warren_store::time::time_dir(), &day, &day)
+        .map(|segments| summarize(&segments, &day, &day))
+        .unwrap_or_default()
+}
+
+/// The flyout's look at today: the total, each project, and the apps of
+/// the one in front.
+pub fn today_section(
+    ui: &mut Ui,
+    catalog: &Catalog,
+    today: &[ProjectTime],
+    focus: Option<&warren_core::model::ProjectId>,
+) {
+    let total: u64 = today.iter().map(|p| p.seconds).sum();
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("Today")
+                .font(theme::regular(12.5))
+                .color(theme::QUIET),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(
+                RichText::new(format_duration(total))
+                    .font(theme::regular(12.5))
+                    .color(theme::QUIET),
+            );
+        });
+    });
+    if today.is_empty() {
+        quiet(ui, "Nothing yet.");
+        return;
+    }
+    let most = today.first().map_or(1, |p| p.seconds.max(1));
+    for project in today {
+        let found = catalog.values().find(|p| p.id.as_str() == project.project);
+        let (name, color) = match found {
+            Some(p) => (p.name.as_str(), theme::project_color(&p.color)),
+            None if project.project == UNASSIGNED => ("No project", theme::GRAY),
+            None => (project.project.as_str(), theme::GRAY),
+        };
+        ui.add_space(4.0);
+        line(ui, name, project.seconds, theme::regular(13.5));
+        bar(ui, project.seconds, most, color, 4.0);
+        let in_front = found.is_some_and(|p| Some(&p.id) == focus);
+        if in_front {
+            for app in project.apps.iter().take(4) {
+                ui.horizontal(|ui| {
+                    ui.add_space(12.0);
+                    ui.vertical(|ui| {
+                        line(ui, &app.app, app.seconds, theme::regular(12.5));
+                    });
+                });
+            }
+        }
+    }
+}

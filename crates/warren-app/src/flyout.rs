@@ -497,6 +497,52 @@ pub fn chip(ui: &mut Ui, project: &Project, open: bool) -> egui::Response {
     response.on_hover_text(hover)
 }
 
+/// Back to the user's own desktop, outside every project.
+pub fn home_chip(ui: &mut Ui) -> egui::Response {
+    const HEIGHT: f32 = 30.0;
+    let name = one_line(ui, "Home", theme::regular(12.5), theme::TEXT, 130.0);
+    let width = 4.0 + 22.0 + 6.0 + name.size().x + 12.0;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, HEIGHT), Sense::click());
+    let painter = ui.painter();
+    let fill = if response.hovered() {
+        theme::white(26)
+    } else {
+        Color32::TRANSPARENT
+    };
+    painter.rect(
+        rect,
+        HEIGHT / 2.0,
+        fill,
+        Stroke::new(1.0, theme::white(40)),
+        StrokeKind::Inside,
+    );
+    let badge = Pos2::new(rect.left() + 4.0 + 11.0, rect.center().y);
+    painter.circle_filled(badge, 11.0, theme::white(40));
+    // A small house: a roof and a body.
+    let roof = vec![
+        badge + Vec2::new(-5.5, -0.5),
+        badge + Vec2::new(0.0, -5.5),
+        badge + Vec2::new(5.5, -0.5),
+    ];
+    painter.add(egui::Shape::convex_polygon(
+        roof,
+        Color32::WHITE,
+        Stroke::NONE,
+    ));
+    painter.rect_filled(
+        Rect::from_min_max(badge + Vec2::new(-3.8, -1.0), badge + Vec2::new(3.8, 5.0)),
+        1.0,
+        Color32::WHITE,
+    );
+    let text_left = rect.left() + 32.0;
+    painter.galley(
+        Pos2::new(text_left, rect.center().y - name.size().y / 2.0),
+        name,
+        theme::TEXT,
+    );
+    response.on_hover_text("Back to your own desktop. Projects stay open.")
+}
+
 /// A switch or stop as the user sees it.
 pub struct JobView<'a> {
     pub target: &'a ProjectId,
