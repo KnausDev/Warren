@@ -215,7 +215,7 @@ const SNAPSHOT_STEPS: [&str; 22] = [
     "template-web-dev",
     "template-tunnel",
     "template-program",
-    // A switch from Gaming to My App, frame by frame, for the website.
+    // A switch from Gaming to Burrow SSH, frame by frame, for the website.
     "demo-pick",
     "demo-switch-1",
     "demo-switch-2",
@@ -1165,8 +1165,19 @@ struct Demo {
 fn demo(name: &str) -> Demo {
     let files = [
         (
-            "my-app",
-            include_str!("../../../examples/projects/my-app.toml"),
+            "burrow-ssh",
+            "name = \"Burrow SSH\"\ncolor = \"#0369a1\"\n\
+             [[actions]]\nkind = \"app\"\nprogram = \"zed\"\nargs = [\"~/Projects/burrow-ssh\"]\n\
+             [[actions]]\nkind = \"app\"\nprogram = \"wt\"\nargs = [\"-d\", \"~/Projects/burrow-ssh\"]\nwhen_leaving = \"close\"\n\
+             [[actions]]\nkind = \"website\"\nurl = \"https://github.com/KnausDev/burrow-ssh\"\n\
+             [[actions]]\nkind = \"open\"\npath = \"~/Projects/burrow-ssh\"\n",
+        ),
+        (
+            "ripgrep",
+            "name = \"ripgrep\"\ncolor = \"#7c3aed\"\n\
+             [[actions]]\nkind = \"app\"\nprogram = \"zed\"\nargs = [\"~/Projects/ripgrep\"]\n\
+             [[actions]]\nkind = \"app\"\nprogram = \"wt\"\nargs = [\"-d\", \"~/Projects/ripgrep\"]\n\
+             [[actions]]\nkind = \"website\"\nurl = \"https://github.com/BurntSushi/ripgrep\"\n",
         ),
         (
             "communication",
@@ -1193,7 +1204,7 @@ fn demo(name: &str) -> Demo {
         resources: Vec::new(),
     };
     let clean = name.starts_with("demo-switch") || name == "demo-today" || name == "demo-pick";
-    if let Some(my_app) = id("my-app") {
+    if let Some(my_app) = id("burrow-ssh") {
         let record = state.projects.entry(my_app.clone()).or_default();
         record.desktop = Some("demo-1".to_owned());
         record.actions.insert(ActionIndex(0), applied());
@@ -1201,7 +1212,7 @@ fn demo(name: &str) -> Demo {
         record.actions.insert(
             ActionIndex(2),
             ActionState::Failed {
-                reason: "port 8000 on this PC is used by another program".to_owned(),
+                reason: "the browser did not open a window".to_owned(),
             },
         );
         record
@@ -1213,7 +1224,7 @@ fn demo(name: &str) -> Demo {
         }
         state.current = Some(my_app);
     }
-    if let Some(communication) = id("communication") {
+    if let Some(communication) = id("ripgrep") {
         let record = state.projects.entry(communication).or_default();
         record.desktop = Some("demo-2".to_owned());
         record.actions.insert(ActionIndex(0), applied());
@@ -1239,7 +1250,7 @@ fn demo(name: &str) -> Demo {
         job: demo_job(name),
         query: match name {
             "demo-search" => "a".to_owned(),
-            "demo-pick" => "my".to_owned(),
+            "demo-pick" => "bur".to_owned(),
             _ => String::new(),
         },
     }
@@ -1259,19 +1270,23 @@ fn demo_today() -> Vec<warren_core::time::ProjectTime> {
     };
     vec![
         project(
-            "my-app",
+            "burrow-ssh",
             vec![
                 app("Zed", 154),
-                app("Zen Browser", 47),
+                app("Firefox", 47),
                 app("Windows Terminal", 31),
             ],
         ),
-        project("communication", vec![app("Slack", 38), app("Outlook", 22)]),
+        project("ripgrep", vec![app("Zed", 72), app("Windows Terminal", 18)]),
+        project(
+            "communication",
+            vec![app("Discord", 24), app("Thunderbird", 16)],
+        ),
         project("", vec![app("File Explorer", 12)]),
     ]
 }
 
-/// A made-up switch from Gaming to My App, running or finished with a problem.
+/// A made-up switch from Gaming to Burrow SSH, running or finished with a problem.
 fn demo_job(name: &str) -> Option<Job> {
     use warren_core::plan::{Step, UndoReason};
     // `demo-switch-N`: the first N steps of a switch that goes well.
@@ -1282,7 +1297,7 @@ fn demo_job(name: &str) -> Option<Job> {
     if !running && name != "demo-problem" {
         return None;
     }
-    let target = ProjectId::new("my-app").ok()?;
+    let target = ProjectId::new("burrow-ssh").ok()?;
     let gaming = ProjectId::new("gaming").ok()?;
     let done = |step| StepReport {
         step,
@@ -1324,7 +1339,7 @@ fn demo_job(name: &str) -> Option<Job> {
     }
     let (_sender, inbox) = mpsc::channel();
     Some(Job {
-        project: "My App".to_owned(),
+        project: "Burrow SSH".to_owned(),
         target,
         mode: Mode::Switch,
         steps,
