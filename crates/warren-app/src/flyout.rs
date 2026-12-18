@@ -484,7 +484,7 @@ pub fn job(ui: &mut Ui, catalog: &Catalog, job: &JobView<'_>) -> Option<JobActio
             egui::Spinner::new().size(16.0).color(theme::ACCENT),
         );
     }
-    ui.add_space(8.0);
+    ui.add_space(14.0);
 
     // While running, the steps in two groups; afterwards only problems count.
     let mut group: Option<bool> = None;

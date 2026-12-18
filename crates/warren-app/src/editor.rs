@@ -240,6 +240,16 @@ fn join_args(args: &[String]) -> String {
         .join(" ")
 }
 
+/// The initials the badge shows: typed ones, else made from the name.
+fn badge_initials(draft: &Draft) -> String {
+    let typed = draft.initials.trim();
+    if typed.is_empty() {
+        warren_core::config::initials_from(&draft.name)
+    } else {
+        typed.to_owned()
+    }
+}
+
 /// Words for the action kinds, for people who are not developers.
 pub fn kind_label(kind: RawKind) -> &'static str {
     match kind {
@@ -566,7 +576,7 @@ impl Editor {
                 ui.painter().text(
                     badge.center(),
                     Align2::CENTER_CENTER,
-                    self.draft.initials.trim(),
+                    badge_initials(&self.draft),
                     theme::bold(14.0),
                     Color32::WHITE,
                 );
@@ -684,9 +694,12 @@ impl Editor {
                         self.draft.actions.push(DraftAction::new(kind));
                         self.selected = Some(self.draft.actions.len() - 1);
                     }
+                });
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
                     if let Some(i) = self.selected.filter(|i| *i < self.draft.actions.len()) {
                         if ui
-                            .add_enabled(i > 0, egui::Button::new("↑"))
+                            .add_enabled(i > 0, egui::Button::new("Move up"))
                             .on_hover_text("Run earlier")
                             .clicked()
                         {
@@ -695,7 +708,7 @@ impl Editor {
                         }
                         let last = self.draft.actions.len() - 1;
                         if ui
-                            .add_enabled(i < last, egui::Button::new("↓"))
+                            .add_enabled(i < last, egui::Button::new("Move down"))
                             .on_hover_text("Run later")
                             .clicked()
                         {
