@@ -10,8 +10,9 @@ use std::path::{Path, PathBuf};
 
 mod favorites;
 mod settings;
+pub mod time;
 pub use favorites::{FavoriteApp, Favorites};
-pub use settings::{DEFAULT_HOTKEY, Hotkey, Key, Settings};
+pub use settings::{DEFAULT_HOTKEY, DEFAULT_IDLE_MINUTES, Hotkey, Key, Settings};
 
 use warren_core::config::{ConfigError, RawProject, parse_project};
 use warren_core::exec::{self, Platform, Report, StepReport};

@@ -30,6 +30,8 @@ mod system;
 #[cfg(windows)]
 mod theme;
 #[cfg(windows)]
+mod time;
+#[cfg(windows)]
 mod tray;
 
 #[cfg(windows)]

@@ -28,6 +28,8 @@ use crate::editor::{self, Draft, Editor, EditorAction};
 use crate::flyout::{self, one_line};
 use crate::programs;
 
+#[path = "time_page.rs"]
+mod time_page;
 #[path = "window.rs"]
 mod window;
 use crate::system::{self, Instance};
@@ -57,6 +59,8 @@ pub enum Request {
     Run(ProjectId, Mode),
     /// A project file changed outside the app, e.g. an AI assistant wrote it.
     ProjectsChanged,
+    /// Pause time tracking, or go on with it (the tray menu).
+    ToggleTimeTracking,
     Quit,
 }
 
@@ -140,6 +144,9 @@ enum Page {
 
 struct App {
     store: Store,
+    /// Dropped last-ish with the app, which writes down the stretch in
+    /// progress.
+    time: Option<crate::time::Tracking>,
     catalog: Result<Catalog, String>,
     state: State,
     job: Option<Job>,
@@ -250,7 +257,9 @@ impl App {
             sender,
             ctx: cc.egui_ctx.clone(),
         };
-        let tray = Tray::new(&requests)?;
+        let store = default_store(snapshots.is_some());
+        let tracking = warren_store::Settings::load(&store.settings_file()).time_tracking();
+        let tray = Tray::new(&requests, tracking)?;
         if let Some(instance) = instance {
             instance.on_second_start({
                 let requests = requests.clone();
@@ -271,7 +280,8 @@ impl App {
             let _ = std::fs::write(file, exe.to_string_lossy().as_bytes());
         }
         let mut app = Self {
-            store: default_store(snapshots.is_some()),
+            store,
+            time: None,
             catalog: Ok(Catalog::new()),
             state: State::default(),
             job: None,
@@ -309,6 +319,8 @@ impl App {
         if app.snapshots.is_none() {
             watch_projects(app.store.projects_dir.clone(), app.requests.clone());
             app.start_hotkey();
+            programs::load(&cc.egui_ctx);
+            app.time = crate::time::Tracking::start(app.store.clone());
         }
         Ok(app)
     }
@@ -679,7 +691,14 @@ impl App {
                     self.check_project_keys();
                 }
             }
+            Request::ToggleTimeTracking => {
+                let file = self.store.settings_file();
+                let on = !warren_store::Settings::load(&file).time_tracking();
+                let _ = self.set_time_tracking(on);
+            }
             Request::Quit => {
+                // Writes down the stretch in progress.
+                self.time = None;
                 self.quitting = true;
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
@@ -808,6 +827,18 @@ impl App {
             .filter(|j| j.running())
             .map(|j| j.target.to_string());
         server.publish(warren_ipc::Snapshot { projects, busy });
+    }
+
+    /// Turns time tracking on or off in the settings file; the tracker
+    /// reads it within seconds.
+    pub(crate) fn set_time_tracking(&mut self, on: bool) -> std::io::Result<()> {
+        let file = self.store.settings_file();
+        let mut settings = warren_store::Settings::load(&file);
+        settings.time_tracking = Some(on);
+        let result = settings.save(&file);
+        self.tray
+            .set_tracking(warren_store::Settings::load(&file).time_tracking());
+        result
     }
 
     fn update_tray(&mut self) {

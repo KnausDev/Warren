@@ -15,16 +15,21 @@ use windows::Win32::NetworkManagement::IpHelper::{
 use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6};
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows::Win32::System::Registry::{
-    HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW,
+    HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, KEY_READ, RRF_RT_REG_QWORD, RRF_RT_REG_SZ,
+    RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
 };
+use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess,
 };
+use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongW, GetWindowTextLengthW,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, PostMessageW,
-    SW_RESTORE, SetForegroundWindow, ShowWindow, WM_CLOSE, WS_EX_TOOLWINDOW,
+    EnumChildWindows, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetForegroundWindow, GetWindow,
+    GetWindowLongW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+    IsWindow, IsWindowVisible, PostMessageW, SW_RESTORE, SetForegroundWindow, ShowWindow, WM_CLOSE,
+    WS_EX_TOOLWINDOW,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 
@@ -93,6 +98,159 @@ fn window_pid(h: HWND) -> u32 {
         GetWindowThreadProcessId(h, Some(&mut pid));
     }
     pid
+}
+
+/// The program of the window in focus: its full path and, for a Store
+/// app, its app ID. `None` with nothing in focus, e.g. on the lock screen.
+pub fn focused_program() -> Option<(String, Option<String>)> {
+    // SAFETY: plain call, no arguments.
+    let window = unsafe { GetForegroundWindow() };
+    if window.0.is_null() {
+        return None;
+    }
+    let mut pid = window_pid(window);
+    // A window of a program Warren may not look into (one run as
+    // administrator, say) is still an app the user works in.
+    let Some((_, mut program)) = process_path(pid) else {
+        return Some(("Unknown".to_owned(), None));
+    };
+    // A Store app's window belongs to ApplicationFrameHost; the app itself
+    // owns a child window.
+    if crate::parse::file_name(&program).eq_ignore_ascii_case("applicationframehost.exe") {
+        let mut children: Vec<HWND> = Vec::new();
+        // SAFETY: as in `app_windows`; the callback only pushes into
+        // `children`, which outlives the call.
+        unsafe {
+            let _ = EnumChildWindows(
+                window,
+                Some(collect),
+                LPARAM(&mut children as *mut Vec<HWND> as isize),
+            );
+        }
+        let host = pid;
+        let child = children
+            .into_iter()
+            .map(window_pid)
+            .find(|&p| p != host && p != 0)?;
+        pid = child;
+        program = process_path(pid)?.1;
+    }
+    let packaged = program.to_ascii_lowercase().contains("\\windowsapps\\");
+    let app_id = if packaged { app_id(pid) } else { None };
+    Some((program, app_id))
+}
+
+/// Seconds since the last key press or mouse move, by anyone at this
+/// computer.
+pub fn idle_seconds() -> u64 {
+    let mut info = LASTINPUTINFO {
+        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // SAFETY: `info` outlives the call and its size is set as required.
+    let read = unsafe { GetLastInputInfo(&mut info) }.as_bool();
+    if !read {
+        return 0;
+    }
+    // SAFETY: plain call. Both are milliseconds since boot that wrap after
+    // 49.7 days; the wrapping difference stays right.
+    let now = unsafe { GetTickCount() };
+    u64::from(now.wrapping_sub(info.dwTime) / 1000)
+}
+
+/// Whether some app is using the microphone or the camera right now, as
+/// Windows records it for the privacy settings: a meeting or a call.
+pub fn microphone_or_camera_in_use() -> bool {
+    ["microphone", "webcam"].iter().any(|capability| {
+        let base = format!(
+            "Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\{capability}"
+        );
+        let packaged = subkeys(&base);
+        let unpackaged = format!("{base}\\NonPackaged");
+        packaged
+            .iter()
+            .filter(|name| *name != "NonPackaged")
+            .map(|name| format!("{base}\\{name}"))
+            .chain(subkeys(&unpackaged).iter().map(|name| format!("{unpackaged}\\{name}")))
+            .any(|key| in_use(&key))
+    })
+}
+
+/// Started and not yet stopped.
+fn in_use(key: &str) -> bool {
+    let read = |value: &str| -> Option<u64> {
+        let key = HSTRING::from(key);
+        let value = HSTRING::from(value);
+        let mut data = 0u64;
+        let mut size = std::mem::size_of::<u64>() as u32;
+        // SAFETY: `data` holds `size` bytes; the strings outlive the call.
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                &key,
+                &value,
+                RRF_RT_REG_QWORD,
+                None,
+                Some((&mut data as *mut u64).cast()),
+                Some(&mut size),
+            )
+        };
+        status.is_ok().then_some(data)
+    };
+    matches!(
+        (read("LastUsedTimeStart"), read("LastUsedTimeStop")),
+        (Some(start), Some(0)) if start != 0
+    )
+}
+
+/// Names of the keys under a key of the current user.
+fn subkeys(path: &str) -> Vec<String> {
+    let mut key = HKEY::default();
+    let path = HSTRING::from(path);
+    // SAFETY: `key` outlives the call and is closed below.
+    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, &path, 0, KEY_READ, &mut key) }.is_err() {
+        return Vec::new();
+    }
+    let mut names = Vec::new();
+    for index in 0.. {
+        let mut buf = [0u16; 512];
+        let mut len = buf.len() as u32;
+        // SAFETY: `buf` holds `len` characters; `key` is open.
+        let status = unsafe {
+            RegEnumKeyExW(
+                key,
+                index,
+                PWSTR(buf.as_mut_ptr()),
+                &mut len,
+                None,
+                PWSTR::null(),
+                None,
+                None,
+            )
+        };
+        if status.is_err() {
+            break;
+        }
+        names.push(String::from_utf16_lossy(&buf[..len as usize]));
+    }
+    // SAFETY: opened above, closed once.
+    unsafe {
+        let _ = RegCloseKey(key);
+    }
+    names
+}
+
+/// Minutes local time is ahead of UTC right now, summer time included.
+pub fn utc_offset_minutes() -> i32 {
+    let mut zone = TIME_ZONE_INFORMATION::default();
+    // SAFETY: `zone` outlives the call.
+    let kind = unsafe { GetTimeZoneInformation(&mut zone) };
+    let extra = match kind {
+        1 => zone.StandardBias,
+        2 => zone.DaylightBias,
+        _ => 0,
+    };
+    -(zone.Bias + extra)
 }
 
 /// Closes a process handle when dropped.
