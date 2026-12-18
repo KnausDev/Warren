@@ -97,6 +97,12 @@ pub fn app_path_file() -> PathBuf {
     data_dir().join("app-path")
 }
 
+/// Holds the id of the desktop the user last used outside every project,
+/// their way back home.
+pub fn home_desktop_file() -> PathBuf {
+    data_dir().join("home-desktop")
+}
+
 /// Switch to a project, or stop one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {

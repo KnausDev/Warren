@@ -98,6 +98,25 @@ impl State {
         self.projects.get(id)
     }
 
+    /// Whether a desktop is one of the projects'.
+    pub fn is_project_desktop(&self, desktop: &str) -> bool {
+        self.projects
+            .values()
+            .any(|p| p.desktop.as_deref() == Some(desktop))
+    }
+
+    /// The user's own desktop, outside every project: the one they last
+    /// used, if it is still there and no project has taken it, else the
+    /// first desktop no project has. `desktops` in Windows' order.
+    pub fn home_desktop(&self, desktops: &[String], last_used: Option<&str>) -> Option<String> {
+        let free = |d: &&String| !self.is_project_desktop(d);
+        last_used
+            .and_then(|last| desktops.iter().find(|d| d.as_str() == last))
+            .filter(free)
+            .or_else(|| desktops.iter().find(free))
+            .cloned()
+    }
+
     /// Finds the applied action that owns a listening port, if Warren started it.
     pub fn owner_of(&self, listener: &Listener) -> Option<(&ProjectId, ActionIndex)> {
         self.projects.iter().find_map(|(id, project)| {
@@ -231,5 +250,39 @@ mod tests {
             Some((&project, ActionIndex(0)))
         );
         assert_eq!(state.owner_of(&node(vec![id(20)])), None);
+    }
+
+    #[test]
+    fn home_is_never_a_project_desktop() {
+        let mut state = State::default();
+        let id = |s: &str| ProjectId::new(s).expect("id");
+        for (project, desktop) in [("one", "d2"), ("two", "d3")] {
+            state.projects.insert(
+                id(project),
+                ProjectState {
+                    desktop: Some(desktop.to_owned()),
+                    actions: BTreeMap::new(),
+                },
+            );
+        }
+        let desktops: Vec<String> = ["d1", "d2", "d3", "d4"].map(str::to_owned).to_vec();
+        // The last one used.
+        assert_eq!(
+            state.home_desktop(&desktops, Some("d4")).as_deref(),
+            Some("d4")
+        );
+        // Taken by a project since: the first free one.
+        assert_eq!(
+            state.home_desktop(&desktops, Some("d3")).as_deref(),
+            Some("d1")
+        );
+        // Closed since, or never known.
+        assert_eq!(
+            state.home_desktop(&desktops, Some("d9")).as_deref(),
+            Some("d1")
+        );
+        assert_eq!(state.home_desktop(&desktops, None).as_deref(), Some("d1"));
+        let all_taken: Vec<String> = ["d2", "d3"].map(str::to_owned).to_vec();
+        assert_eq!(state.home_desktop(&all_taken, None), None);
     }
 }

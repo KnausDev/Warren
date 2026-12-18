@@ -80,6 +80,22 @@ impl WindowsPlatform {
         win32::idle_seconds()
     }
 
+    /// Every desktop's id, in Windows' order.
+    pub fn desktops(&self) -> Vec<String> {
+        winvd::get_desktops()
+            .map(|all| {
+                all.iter()
+                    .filter_map(|d| d.get_id().ok().map(desktop_id_text))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Shows another desktop.
+    pub fn switch_to(&self, desktop: &str) -> Result<(), PlatformError> {
+        WindowsPlatform::new().go_to_desktop(desktop)
+    }
+
     /// App windows the user sees on the desktop they are on, except
     /// Warren's own.
     pub fn windows_here(&self) -> Vec<win32::ShownWindow> {

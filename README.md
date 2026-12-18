@@ -148,6 +148,13 @@ name = "My App"
 hotkey = "Ctrl+Alt+1"
 ```
 
+## Home
+
+On a project's desktop, the flyout offers **Home**: back to your own
+desktop, the one you last used outside every project. Projects stay open.
+Warren never takes a project's desktop for home; if yours was closed, it
+picks the first desktop no project has.
+
 ## Main window and Settings
 
 **Open Warren** in the tray menu or the flyout (or starting Warren again)
@@ -171,7 +178,8 @@ see how much of the day went into projects.
 - Apps you list as never tracked count nowhere.
 - Pause it from the tray menu (**Track time**) or in Settings.
 
-**Time** in the main window shows a week per project and app. It stays on
+**Time** in the main window shows a week per project and app; the flyout
+(the hotkey) shows today. It stays on
 your PC, in `~/.config/warren/time/YYYY-MM.jsonl`: one line per stretch with
 the project, the app's name and the times (UTC). No window titles. A
 stretch in progress is written down every minute, so a crash loses at most

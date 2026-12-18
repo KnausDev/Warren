@@ -65,6 +65,8 @@ pub struct Project {
     pub initials: String,
     /// `#rrggbb`
     pub color: String,
+    /// A `.png` or `.ico` file, or a program whose icon to show.
+    pub icon: Option<String>,
     pub own_desktop: bool,
     /// Goes straight to the project from any app, e.g. "Ctrl+Alt+1".
     pub hotkey: Option<String>,

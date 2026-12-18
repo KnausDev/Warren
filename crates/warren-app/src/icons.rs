@@ -35,7 +35,11 @@ fn icons(ctx: &egui::Context) -> &'static Icons {
         // Fails only when the OS can't start a thread: no icons then.
         let _ = thread::Builder::new().name("icons".into()).spawn(move || {
             for program in inbox {
-                let icon = program_icon(&program, SIZE);
+                let icon = if program.ends_with(".png") {
+                    read_png(&program)
+                } else {
+                    program_icon(&program, SIZE)
+                };
                 if let Some(icons) = ICONS.get()
                     && let Ok(mut entries) = icons.entries.lock()
                 {
@@ -91,4 +95,58 @@ pub fn for_action(ctx: &egui::Context, kind: &ActionKind) -> Option<TextureHandl
         }
         _ => None,
     }
+}
+
+/// A project's own icon: a `.png`, or anything Windows has an icon for
+/// (an `.ico`, a program, a shortcut).
+pub fn project(
+    ctx: &egui::Context,
+    project: &warren_core::model::Project,
+) -> Option<TextureHandle> {
+    project.icon.as_deref().and_then(|icon| get(ctx, icon))
+}
+
+/// A PNG file as premultiplied RGBA.
+fn read_png(path: &str) -> Option<Icon> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut buf).ok()?;
+    buf.truncate(info.buffer_size());
+    let rgba: Vec<u8> = match info.color_type {
+        png::ColorType::Rgba => buf
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|p| {
+                let a = u16::from(p[3]);
+                let mul = |c: u8| ((u16::from(c) * a + 127) / 255) as u8;
+                [mul(p[0]), mul(p[1]), mul(p[2]), p[3]]
+            })
+            .collect(),
+        png::ColorType::Rgb => buf
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|p| [p[0], p[1], p[2], 255])
+            .collect(),
+        png::ColorType::GrayscaleAlpha => buf
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|p| {
+                let g = ((u16::from(p[0]) * u16::from(p[1]) + 127) / 255) as u8;
+                [g, g, g, p[1]]
+            })
+            .collect(),
+        png::ColorType::Grayscale => buf.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        png::ColorType::Indexed => return None,
+    };
+    Some(Icon {
+        width: info.width,
+        height: info.height,
+        rgba,
+    })
 }

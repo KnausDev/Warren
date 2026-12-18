@@ -99,6 +99,10 @@ pub struct RawProject {
     pub initials: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    /// Shown instead of the initials: a `.png` or `.ico` file, or a
+    /// program whose icon to use.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub own_desktop: Option<bool>,
     /// Goes straight to the project from any app, e.g. "Ctrl+Alt+1".
@@ -275,6 +279,7 @@ impl RawProject {
             name: project.name.clone(),
             initials: Some(project.initials.clone()),
             color: Some(project.color.clone()),
+            icon: project.icon.clone(),
             own_desktop: (!project.own_desktop).then_some(false),
             hotkey: project.hotkey.clone(),
             env: project.env.clone(),
@@ -389,6 +394,10 @@ impl RawProject {
             name,
             initials,
             color,
+            icon: self
+                .icon
+                .map(|icon| icon.trim().to_owned())
+                .filter(|icon| !icon.is_empty()),
             own_desktop: self.own_desktop.unwrap_or(true),
             hotkey,
             env,

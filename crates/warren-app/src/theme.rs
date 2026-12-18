@@ -6,10 +6,16 @@ use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, Vec2,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::HWND;
+
+use windows::Win32::Foundation::{BOOL, LPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-    DwmSetWindowAttribute,
+    DWMSBT_MAINWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetWindowThreadProcessId, IsWindowVisible,
 };
 
 pub const TEXT: Color32 = Color32::WHITE;
@@ -47,20 +53,20 @@ pub fn apply(ctx: &egui::Context) {
         let visuals = &mut style.visuals;
         visuals.override_text_color = Some(TEXT);
         visuals.selection.bg_fill = Color32::from_rgb(0x2a, 0x5c, 0x8a);
-        for (widget, fill) in [
-            (&mut visuals.widgets.inactive, white(10)),
-            (&mut visuals.widgets.hovered, white(26)),
-            (&mut visuals.widgets.active, white(16)),
-            (&mut visuals.widgets.open, white(26)),
+        // Fluent's quiet controls: a light fill, a barely-there outline.
+        for (widget, fill, outline) in [
+            (&mut visuals.widgets.inactive, white(15), white(20)),
+            (&mut visuals.widgets.hovered, white(22), white(26)),
+            (&mut visuals.widgets.active, white(9), white(18)),
+            (&mut visuals.widgets.open, white(22), white(26)),
         ] {
             widget.weak_bg_fill = fill;
             widget.bg_fill = fill;
-            // A faint outline, so radio buttons, checkboxes and buttons
-            // stay visible on the translucent background.
-            widget.bg_stroke = Stroke::new(1.0, white(70));
+            widget.bg_stroke = Stroke::new(1.0, outline);
             widget.corner_radius = CornerRadius::same(4);
             widget.expansion = 0.0;
         }
+        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, white(14));
     });
 }
 
@@ -95,8 +101,8 @@ fn fonts() -> FontDefinitions {
 /// The frame of a text field: a faint fill and outline.
 pub fn field_frame() -> egui::Frame {
     egui::Frame::new()
-        .fill(white(14))
-        .stroke(Stroke::new(1.0, white(56)))
+        .fill(white(11))
+        .stroke(Stroke::new(1.0, white(24)))
         .corner_radius(4)
         .inner_margin(egui::Margin::symmetric(10, 7))
 }
@@ -109,25 +115,84 @@ pub fn hwnd(cc: &eframe::CreationContext<'_>) -> Option<HWND> {
     }
 }
 
-/// Blur behind the window, dark title bar colours and round corners.
+static MICA: AtomicBool = AtomicBool::new(false);
+
+/// Whether windows get Windows 11's Mica: the blurred, tinted desktop
+/// behind them while they have the focus, a plain colour when not.
+pub fn has_mica() -> bool {
+    MICA.load(Ordering::Relaxed)
+}
+
+/// Mica behind the flyout (blur behind it on older Windows), dark title
+/// bar colours and round corners.
 pub fn make_translucent(cc: &eframe::CreationContext<'_>) {
-    let _ = window_vibrancy::apply_acrylic(cc, None);
     let Some(window) = hwnd(cc) else { return };
-    for (attribute, value) in [
-        (DWMWA_USE_IMMERSIVE_DARK_MODE, 1),
-        (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0),
-    ] {
-        // SAFETY: both attributes are read as one 32-bit value that lives
+    if mica(window) {
+        MICA.store(true, Ordering::Relaxed);
+    } else {
+        let _ = window_vibrancy::apply_acrylic(cc, None);
+    }
+}
+
+/// Dark title bar, round corners and Mica for a window. False where
+/// Windows has no Mica (before Windows 11 22H2).
+pub fn mica(window: HWND) -> bool {
+    let set = |attribute, value: i32| {
+        // SAFETY: each attribute is read as one 32-bit value that lives
         // until the call returns.
-        let _ = unsafe {
+        unsafe {
             DwmSetWindowAttribute(
                 window,
                 attribute,
                 (&raw const value).cast(),
                 size_of::<i32>() as u32,
             )
-        };
+        }
+        .is_ok()
+    };
+    set(DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
+    set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0);
+    // The window is transparent where egui draws nothing, so the
+    // backdrop shows there; the title bar stays where Windows puts it.
+    set(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_MAINWINDOW.0)
+}
+
+/// A visible window of this process other than `except`: the main
+/// window, which egui opens without handing out its handle.
+pub fn other_window(except: HWND) -> Option<HWND> {
+    struct Search {
+        pid: u32,
+        except: HWND,
+        found: Option<HWND>,
     }
+    unsafe extern "system" fn visit(window: HWND, lparam: LPARAM) -> BOOL {
+        // SAFETY: `lparam` is the `&mut Search` passed below, alive for
+        // the whole enumeration.
+        let search = unsafe { &mut *(lparam.0 as *mut Search) };
+        let mut pid = 0;
+        // SAFETY: read-only queries on a window handle.
+        let (visible, _) = unsafe {
+            (
+                IsWindowVisible(window).as_bool(),
+                GetWindowThreadProcessId(window, Some(&mut pid)),
+            )
+        };
+        if visible && pid == search.pid && window != search.except {
+            search.found = Some(window);
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+    let mut search = Search {
+        pid: std::process::id(),
+        except,
+        found: None,
+    };
+    // SAFETY: the callback only touches `search`, which outlives the call.
+    unsafe {
+        let _ = EnumWindows(Some(visit), LPARAM(&mut search as *mut Search as isize));
+    }
+    search.found
 }
 
 /// A project's colour from its `#rrggbb` setting.

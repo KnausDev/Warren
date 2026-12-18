@@ -52,14 +52,7 @@ pub fn card(
     let (head, _) = ui.allocate_exact_size(Vec2::new(width, 48.0), Sense::hover());
     let painter = ui.painter().clone();
     let badge = Rect::from_min_size(head.left_top() + Vec2::new(0.0, 4.0), Vec2::splat(40.0));
-    painter.rect_filled(badge, 6.0, theme::project_color(&project.color));
-    painter.text(
-        badge.center(),
-        Align2::CENTER_CENTER,
-        &project.initials,
-        theme::bold(15.0),
-        Color32::WHITE,
-    );
+    self::badge(ui, badge, project, 6.0, 15.0);
     let (words, color) = match place {
         Where::Here => ("You are here", theme::GREEN),
         Where::OnItsDesktop => ("You are on its desktop", theme::ACCENT),
@@ -134,9 +127,9 @@ pub fn card(
     let (list, _) = ui.allocate_exact_size(Vec2::new(width, rows * ACTION_ROW), Sense::hover());
     painter.rect(
         list,
-        6.0,
-        Color32::TRANSPARENT,
-        Stroke::new(1.0, theme::white(22)),
+        8.0,
+        theme::white(6),
+        Stroke::new(1.0, theme::white(12)),
         StrokeKind::Inside,
     );
     if project.actions.is_empty() {
@@ -153,17 +146,21 @@ pub fn card(
             list.left_top() + Vec2::new(0.0, index.0 as f32 * ACTION_ROW),
             Vec2::new(width, ACTION_ROW),
         );
-        if index.0 % 2 == 0 {
-            painter.rect_filled(row.shrink(1.0), 5.0, theme::white(8));
-        }
         if index.0 > 0 {
-            painter.hline(row.x_range(), row.top(), Stroke::new(1.0, theme::white(14)));
+            painter.hline(
+                row.x_range().shrink(12.0),
+                row.top(),
+                Stroke::new(1.0, theme::white(10)),
+            );
         }
         let now = record.and_then(|r| r.actions.get(&index));
         if action_row(ui, row, step, now, health.of(&project.id, index), busy) {
             action = Some(CardAction::Switch);
         }
     }
+    // A button put into a row moves the cursor back up to that row; what
+    // comes next goes below the whole list.
+    ui.advance_cursor_after_rect(list);
     action
 }
 
@@ -171,6 +168,24 @@ const ACTION_ROW: f32 = 50.0;
 const LOOSE_ROW: f32 = 36.0;
 /// Program icons in lists.
 const ICON: f32 = 20.0;
+
+/// A project's badge: its icon if it has one, else its initials on its
+/// colour. `round` makes it a circle.
+pub fn badge(ui: &Ui, rect: Rect, project: &Project, radius: f32, font: f32) {
+    let painter = ui.painter();
+    if let Some(icon) = crate::icons::project(ui.ctx(), project) {
+        draw_icon(ui, rect, &icon);
+        return;
+    }
+    painter.rect_filled(rect, radius, theme::project_color(&project.color));
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        &project.initials,
+        theme::bold(font),
+        Color32::WHITE,
+    );
+}
 
 /// Draws a program icon into `rect`.
 pub fn draw_icon(ui: &Ui, rect: Rect, icon: &egui::TextureHandle) {
@@ -253,6 +268,7 @@ pub fn also_here(ui: &mut Ui, loose: &[Loose], busy: bool) -> Option<Loose> {
             {
                 picked = Some(item.clone());
             }
+            ui.advance_cursor_after_rect(row);
         }
     }
     picked
@@ -468,13 +484,12 @@ pub fn chip(ui: &mut Ui, project: &Project, open: bool) -> egui::Response {
         StrokeKind::Inside,
     );
     let badge = Pos2::new(rect.left() + 4.0 + 11.0, rect.center().y);
-    painter.circle_filled(badge, 11.0, theme::project_color(&project.color));
-    painter.text(
-        badge,
-        Align2::CENTER_CENTER,
-        &project.initials,
-        theme::bold(9.5),
-        Color32::WHITE,
+    self::badge(
+        ui,
+        Rect::from_center_size(badge, Vec2::splat(22.0)),
+        project,
+        11.0,
+        9.5,
     );
     let text_left = rect.left() + 32.0;
     painter.galley(
@@ -495,6 +510,52 @@ pub fn chip(ui: &mut Ui, project: &Project, open: bool) -> egui::Response {
         format!("Switch to {}", project.name)
     };
     response.on_hover_text(hover)
+}
+
+/// Back to the user's own desktop, outside every project.
+pub fn home_chip(ui: &mut Ui) -> egui::Response {
+    const HEIGHT: f32 = 30.0;
+    let name = one_line(ui, "Home", theme::regular(12.5), theme::TEXT, 130.0);
+    let width = 4.0 + 22.0 + 6.0 + name.size().x + 12.0;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, HEIGHT), Sense::click());
+    let painter = ui.painter();
+    let fill = if response.hovered() {
+        theme::white(26)
+    } else {
+        Color32::TRANSPARENT
+    };
+    painter.rect(
+        rect,
+        HEIGHT / 2.0,
+        fill,
+        Stroke::new(1.0, theme::white(40)),
+        StrokeKind::Inside,
+    );
+    let badge = Pos2::new(rect.left() + 4.0 + 11.0, rect.center().y);
+    painter.circle_filled(badge, 11.0, theme::white(40));
+    // A small house: a roof and a body.
+    let roof = vec![
+        badge + Vec2::new(-5.5, -0.5),
+        badge + Vec2::new(0.0, -5.5),
+        badge + Vec2::new(5.5, -0.5),
+    ];
+    painter.add(egui::Shape::convex_polygon(
+        roof,
+        Color32::WHITE,
+        Stroke::NONE,
+    ));
+    painter.rect_filled(
+        Rect::from_min_max(badge + Vec2::new(-3.8, -1.0), badge + Vec2::new(3.8, 5.0)),
+        1.0,
+        Color32::WHITE,
+    );
+    let text_left = rect.left() + 32.0;
+    painter.galley(
+        Pos2::new(text_left, rect.center().y - name.size().y / 2.0),
+        name,
+        theme::TEXT,
+    );
+    response.on_hover_text("Back to your own desktop. Projects stay open.")
 }
 
 /// A switch or stop as the user sees it.
@@ -531,14 +592,7 @@ pub fn job(ui: &mut Ui, catalog: &Catalog, job: &JobView<'_>) -> Option<JobActio
     let painter = ui.painter().clone();
     let badge = Rect::from_min_size(head.left_top() + Vec2::new(0.0, 2.0), Vec2::splat(40.0));
     if let Some(project) = target {
-        painter.rect_filled(badge, 6.0, theme::project_color(&project.color));
-        painter.text(
-            badge.center(),
-            Align2::CENTER_CENTER,
-            &project.initials,
-            theme::bold(15.0),
-            Color32::WHITE,
-        );
+        self::badge(ui, badge, project, 6.0, 15.0);
     }
     let problems: Vec<(String, String)> = job
         .steps
@@ -604,6 +658,7 @@ pub fn job(ui: &mut Ui, catalog: &Catalog, job: &JobView<'_>) -> Option<JobActio
             spinner,
             egui::Spinner::new().size(16.0).color(theme::ACCENT),
         );
+        ui.advance_cursor_after_rect(head);
     }
     ui.add_space(14.0);
 

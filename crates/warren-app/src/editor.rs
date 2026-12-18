@@ -347,6 +347,8 @@ pub struct Draft {
     pub name: String,
     pub initials: String,
     pub color: String,
+    /// An image or a program whose icon to show. Empty for the initials.
+    pub icon: String,
     pub own_desktop: bool,
     /// Goes straight to this project, e.g. "Ctrl+Alt+1". Empty for none.
     pub hotkey: String,
@@ -366,6 +368,7 @@ impl Draft {
             name: raw.name,
             initials: raw.initials.unwrap_or_default(),
             color: raw.color.unwrap_or_else(|| COLORS[0].to_owned()),
+            icon: raw.icon.unwrap_or_default(),
             own_desktop: raw.own_desktop.unwrap_or(true),
             hotkey: raw.hotkey.unwrap_or_default(),
             env: raw
@@ -385,6 +388,7 @@ impl Draft {
             name: name.to_owned(),
             initials: String::new(),
             color: color.to_owned(),
+            icon: String::new(),
             own_desktop: true,
             hotkey: String::new(),
             env: String::new(),
@@ -448,6 +452,7 @@ impl Draft {
             name: self.name.trim().to_owned(),
             initials: some(&self.initials),
             color: Some(self.color.clone()),
+            icon: some(&self.icon),
             own_desktop: (!self.own_desktop).then_some(false),
             hotkey: some(&self.hotkey),
             env: parse_env(&self.env).map_err(|e| (None, e))?,
@@ -479,6 +484,63 @@ fn parse_env(text: &str) -> Result<std::collections::BTreeMap<String, String>, S
         env.insert(name.trim().to_owned(), value.to_owned());
     }
     Ok(env)
+}
+
+/// The project's icon: an image, a program's icon, or the initials.
+fn icon_detail(ui: &mut Ui, draft: &mut Draft) {
+    ui.label(RichText::new("Icon").font(theme::bold(15.0)));
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new(
+            "Shown instead of the initials. A .png or .ico file, or a program whose icon to use.",
+        )
+        .font(theme::regular(13.0))
+        .color(theme::QUIET),
+    );
+    ui.add_space(8.0);
+    field(
+        ui,
+        &mut draft.icon,
+        ui.available_width(),
+        r"e.g. C:\Icons\my-app.png",
+    );
+    ui.add_space(12.0);
+    let programs: Vec<String> = draft
+        .actions
+        .iter()
+        .filter(|a| a.kind == RawKind::App && !a.main.trim().is_empty())
+        .map(|a| a.main.trim().to_owned())
+        .collect();
+    if !programs.is_empty() {
+        ui.label(
+            RichText::new("Or use the icon of an app in this project")
+                .font(theme::regular(13.0))
+                .color(theme::QUIET),
+        );
+        ui.add_space(4.0);
+        for program in programs {
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+                if let Some(icon) = crate::icons::get(ui.ctx(), &program) {
+                    crate::flyout::draw_icon(ui, rect, &icon);
+                }
+                let name = crate::programs::name_of(&program);
+                if ui
+                    .selectable_label(
+                        draft.icon.trim().eq_ignore_ascii_case(&program),
+                        RichText::new(name).font(theme::regular(13.5)),
+                    )
+                    .clicked()
+                {
+                    draft.icon = program.clone();
+                }
+            });
+        }
+        ui.add_space(8.0);
+    }
+    if !draft.icon.trim().is_empty() && ui.button("Use the initials").clicked() {
+        draft.icon.clear();
+    }
 }
 
 /// The project's environment variables, as text.
@@ -624,6 +686,8 @@ pub struct Editor {
     confirm_delete: bool,
     /// The right side shows the project's environment variables.
     env_open: bool,
+    /// The right side shows the project's icon.
+    icon_open: bool,
     /// What the forms offer to pick from.
     sources: Sources,
 }
@@ -648,6 +712,7 @@ impl Editor {
             open,
             confirm_delete: false,
             env_open: false,
+            icon_open: false,
             sources: Sources {
                 burrow: Burrow::look(),
                 favorites: Favorites::load(&favorites_file),
@@ -682,7 +747,12 @@ impl Editor {
         self.action_list(ui, left);
         let right = right.with_min_x(right.left() + 10.0);
         theme_card(ui, right);
-        if self.env_open {
+        if self.icon_open {
+            ui.scope_builder(
+                UiBuilder::new().max_rect(right.shrink2(Vec2::new(16.0, 14.0))),
+                |ui| icon_detail(ui, &mut self.draft),
+            );
+        } else if self.env_open {
             ui.scope_builder(
                 UiBuilder::new().max_rect(right.shrink2(Vec2::new(16.0, 14.0))),
                 |ui| env_detail(ui, &mut self.draft.env),
@@ -723,16 +793,40 @@ impl Editor {
             ui.label(RichText::new(title).font(theme::bold(17.0)));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                let (badge, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
-                ui.painter()
-                    .rect_filled(badge, 6.0, theme::project_color(&self.draft.color));
-                ui.painter().text(
-                    badge.center(),
-                    Align2::CENTER_CENTER,
-                    badge_initials(&self.draft),
-                    theme::bold(14.0),
-                    Color32::WHITE,
-                );
+                let (badge, response) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
+                let icon = self.draft.icon.trim();
+                match (!icon.is_empty())
+                    .then(|| crate::icons::get(ui.ctx(), icon))
+                    .flatten()
+                {
+                    Some(texture) => crate::flyout::draw_icon(ui, badge, &texture),
+                    None => {
+                        ui.painter().rect_filled(
+                            badge,
+                            6.0,
+                            theme::project_color(&self.draft.color),
+                        );
+                        ui.painter().text(
+                            badge.center(),
+                            Align2::CENTER_CENTER,
+                            badge_initials(&self.draft),
+                            theme::bold(14.0),
+                            Color32::WHITE,
+                        );
+                    }
+                }
+                if self.icon_open || response.hovered() {
+                    ui.painter().rect_stroke(
+                        badge.expand(2.0),
+                        7.0,
+                        Stroke::new(1.0, theme::white(90)),
+                        StrokeKind::Outside,
+                    );
+                }
+                if response.on_hover_text("Change the icon").clicked() {
+                    self.icon_open = true;
+                    self.env_open = false;
+                }
                 ui.add_space(4.0);
                 field(ui, &mut self.draft.name, 240.0, "Name");
                 field(ui, &mut self.draft.initials, 56.0, "AB");
@@ -777,6 +871,7 @@ impl Editor {
                     .clicked()
                 {
                     self.env_open = true;
+                    self.icon_open = false;
                 }
             });
         });
@@ -844,6 +939,7 @@ impl Editor {
                         if response.clicked() {
                             self.selected = Some(i);
                             self.env_open = false;
+                            self.icon_open = false;
                         }
                     }
                 });
@@ -1305,7 +1401,7 @@ fn action_detail(ui: &mut Ui, action: &mut DraftAction, open: bool, sources: &mu
 
 /// What the template picker wants.
 pub enum Picked {
-    Template(Draft),
+    Template(Box<Draft>),
     /// Make it from the apps open on this desktop.
     FromDesktop,
     /// Let an AI assistant write it.
@@ -1362,7 +1458,7 @@ pub fn templates(ui: &mut Ui, area: Rect) -> Option<Picked> {
             );
             if response.clicked() {
                 chosen = Some(match draft {
-                    Some(draft) => Picked::Template(draft()),
+                    Some(draft) => Picked::Template(Box::new(draft())),
                     None => Picked::FromDesktop,
                 });
             }

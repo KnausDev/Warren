@@ -131,6 +131,8 @@ enum Action {
     Edit(ProjectId),
     /// Add a program that is open on the project's desktop to the project.
     AddToProject(ProjectId, Loose),
+    /// Back to the user's own desktop, outside every project.
+    Home,
     Quit,
     Hide,
 }
@@ -153,6 +155,8 @@ struct App {
     page: Page,
     /// Something running that works against Warren, like a tiling window manager.
     warning: Option<String>,
+    /// Today's time for the flyout, and when it was read.
+    today: Option<(Instant, Vec<warren_core::time::ProjectTime>)>,
     /// Why the global hotkey does not work, shown with the other warnings.
     hotkey_problem: Option<String>,
     /// The global hotkey, while it is registered.
@@ -197,7 +201,7 @@ struct Snapshots {
     pending: Arc<AtomicBool>,
 }
 
-const SNAPSHOT_STEPS: [&str; 13] = [
+const SNAPSHOT_STEPS: [&str; 22] = [
     "list",
     "demo",
     "demo-away",
@@ -211,6 +215,16 @@ const SNAPSHOT_STEPS: [&str; 13] = [
     "template-web-dev",
     "template-tunnel",
     "template-program",
+    // A switch from Gaming to Burrow SSH, frame by frame, for the website.
+    "demo-pick",
+    "demo-switch-1",
+    "demo-switch-2",
+    "demo-switch-3",
+    "demo-switch-4",
+    "demo-switch-5",
+    "demo-switch-6",
+    "demo-switched",
+    "demo-today",
 ];
 
 pub fn run() -> anyhow::Result<()> {
@@ -287,6 +301,7 @@ impl App {
             job: None,
             page: Page::List,
             warning: None,
+            today: None,
             hotkey_problem: None,
             hotkey: None,
             project_keys: Vec::new(),
@@ -715,6 +730,25 @@ impl App {
             Action::AddToProject(id, loose) => self.act_add_here(id, loose),
             Action::Quit => self.handle(ctx, Request::Quit),
             Action::Hide => self.hide(ctx),
+            Action::Home => self.go_home(ctx),
+        }
+    }
+
+    /// Shows the desktop the user last used outside every project. Opens
+    /// and closes nothing.
+    fn go_home(&mut self, ctx: &egui::Context) {
+        let platform = WindowsPlatform::new();
+        let last = std::fs::read_to_string(warren_store::home_desktop_file()).ok();
+        let home = self
+            .state
+            .home_desktop(&platform.desktops(), last.as_deref().map(str::trim));
+        match home.map(|desktop| platform.switch_to(&desktop)) {
+            Some(Ok(())) => {
+                self.warning = None;
+                self.hide(ctx);
+            }
+            Some(Err(err)) => self.warning = Some(format!("Can't go home: {err}")),
+            None => self.warning = Some("Every desktop belongs to a project.".to_owned()),
         }
     }
 
@@ -864,9 +898,7 @@ impl App {
         let painter = ui.painter().clone();
         let (header, rest) = all.split_top_bottom_at_y(all.top() + HEADER);
         let (body, footer) = rest.split_top_bottom_at_y(all.bottom() - FOOTER);
-        painter.rect_filled(header, 0.0, Color32::from_black_alpha(36));
-        painter.rect_filled(footer, 0.0, Color32::from_black_alpha(36));
-        let line = Stroke::new(1.0, theme::white(26));
+        let line = Stroke::new(1.0, theme::white(14));
         painter.hline(all.x_range(), header.bottom(), line);
         painter.hline(all.x_range(), footer.top(), line);
 
@@ -921,6 +953,15 @@ impl App {
 
     /// The project the user is in, or the search results while typing.
     fn body(&mut self, ui: &mut Ui, area: Rect) -> Option<Action> {
+        if self.snapshots.is_some() {
+            self.today = Some((Instant::now(), demo_today()));
+        } else if self
+            .today
+            .as_ref()
+            .is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(30))
+        {
+            self.today = Some((Instant::now(), time_page::today()));
+        }
         let catalog = match &self.catalog {
             Ok(catalog) => catalog,
             Err(err) => {
@@ -1015,6 +1056,9 @@ impl App {
                     ui.add_space(2.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                        if self.on_desktop_of.is_some() && flyout::home_chip(ui).clicked() {
+                            action = Some(Action::Home);
+                        }
                         for project in &others {
                             let open = self.state.status(project) != ProjectStatus::Stopped;
                             if flyout::chip(ui, project, open).clicked() && !busy {
@@ -1061,6 +1105,10 @@ impl App {
                             .color(theme::QUIET),
                         );
                     }
+                }
+                if let Some((_, today)) = &self.today {
+                    ui.add_space(16.0);
+                    time_page::today_section(ui, catalog, today, focus.map(|p| &p.id));
                 }
             });
         });
@@ -1117,8 +1165,19 @@ struct Demo {
 fn demo(name: &str) -> Demo {
     let files = [
         (
-            "my-app",
-            include_str!("../../../examples/projects/my-app.toml"),
+            "burrow-ssh",
+            "name = \"Burrow SSH\"\ncolor = \"#0369a1\"\n\
+             [[actions]]\nkind = \"app\"\nprogram = \"zed\"\nargs = [\"~/Projects/burrow-ssh\"]\n\
+             [[actions]]\nkind = \"app\"\nprogram = \"wt\"\nargs = [\"-d\", \"~/Projects/burrow-ssh\"]\nwhen_leaving = \"close\"\n\
+             [[actions]]\nkind = \"website\"\nurl = \"https://github.com/KnausDev/burrow-ssh\"\n\
+             [[actions]]\nkind = \"open\"\npath = \"~/Projects/burrow-ssh\"\n",
+        ),
+        (
+            "ripgrep",
+            "name = \"ripgrep\"\ncolor = \"#7c3aed\"\n\
+             [[actions]]\nkind = \"app\"\nprogram = \"zed\"\nargs = [\"~/Projects/ripgrep\"]\n\
+             [[actions]]\nkind = \"app\"\nprogram = \"wt\"\nargs = [\"-d\", \"~/Projects/ripgrep\"]\n\
+             [[actions]]\nkind = \"website\"\nurl = \"https://github.com/BurntSushi/ripgrep\"\n",
         ),
         (
             "communication",
@@ -1144,7 +1203,8 @@ fn demo(name: &str) -> Demo {
     let applied = || ActionState::Applied {
         resources: Vec::new(),
     };
-    if let Some(my_app) = id("my-app") {
+    let clean = name.starts_with("demo-switch") || name == "demo-today" || name == "demo-pick";
+    if let Some(my_app) = id("burrow-ssh") {
         let record = state.projects.entry(my_app.clone()).or_default();
         record.desktop = Some("demo-1".to_owned());
         record.actions.insert(ActionIndex(0), applied());
@@ -1152,21 +1212,27 @@ fn demo(name: &str) -> Demo {
         record.actions.insert(
             ActionIndex(2),
             ActionState::Failed {
-                reason: "port 8000 on this PC is used by another program".to_owned(),
+                reason: "the browser did not open a window".to_owned(),
             },
         );
         record
             .actions
             .insert(ActionIndex(3), ActionState::ClosedByUser);
-        state.current = Some(my_app);
+        if clean {
+            record.actions.insert(ActionIndex(2), applied());
+            record.actions.insert(ActionIndex(3), applied());
+        }
+        if name != "demo-today" {
+            state.current = Some(my_app);
+        }
     }
-    if let Some(communication) = id("communication") {
+    if let Some(communication) = id("ripgrep") {
         let record = state.projects.entry(communication).or_default();
         record.desktop = Some("demo-2".to_owned());
         record.actions.insert(ActionIndex(0), applied());
         record.actions.insert(ActionIndex(1), applied());
     }
-    let away = name == "demo-away";
+    let away = name == "demo-away" || name == "demo-today";
     Demo {
         catalog,
         on_desktop_of: if away { None } else { state.current.clone() },
@@ -1184,22 +1250,56 @@ fn demo(name: &str) -> Demo {
         },
         state,
         job: demo_job(name),
-        query: if name == "demo-search" {
-            "a".to_owned()
-        } else {
-            String::new()
+        query: match name {
+            "demo-search" => "a".to_owned(),
+            "demo-pick" => "bur".to_owned(),
+            _ => String::new(),
         },
     }
 }
 
-/// A made-up switch from Gaming to My App, running or finished with a problem.
+/// Made-up time for today, for snapshots.
+fn demo_today() -> Vec<warren_core::time::ProjectTime> {
+    use warren_core::time::{AppTime, ProjectTime};
+    let app = |app: &str, minutes: u64| AppTime {
+        app: app.to_owned(),
+        seconds: minutes * 60,
+    };
+    let project = |project: &str, apps: Vec<AppTime>| ProjectTime {
+        project: project.to_owned(),
+        seconds: apps.iter().map(|a| a.seconds).sum(),
+        apps,
+    };
+    vec![
+        project(
+            "burrow-ssh",
+            vec![
+                app("Zed", 154),
+                app("Firefox", 47),
+                app("Windows Terminal", 31),
+            ],
+        ),
+        project("ripgrep", vec![app("Zed", 72), app("Windows Terminal", 18)]),
+        project(
+            "communication",
+            vec![app("Discord", 24), app("Thunderbird", 16)],
+        ),
+        project("", vec![app("File Explorer", 12)]),
+    ]
+}
+
+/// A made-up switch from Gaming to Burrow SSH, running or finished with a problem.
 fn demo_job(name: &str) -> Option<Job> {
     use warren_core::plan::{Step, UndoReason};
-    let running = name == "demo-switching";
+    // `demo-switch-N`: the first N steps of a switch that goes well.
+    let partial: Option<usize> = name
+        .strip_prefix("demo-switch-")
+        .and_then(|n| n.parse().ok());
+    let running = name == "demo-switching" || partial.is_some();
     if !running && name != "demo-problem" {
         return None;
     }
-    let target = ProjectId::new("my-app").ok()?;
+    let target = ProjectId::new("burrow-ssh").ok()?;
     let gaming = ProjectId::new("gaming").ok()?;
     let done = |step| StepReport {
         step,
@@ -1224,6 +1324,11 @@ fn demo_job(name: &str) -> Option<Job> {
         done(apply(0)),
         done(apply(1)),
     ];
+    if let Some(n) = partial {
+        steps.push(done(apply(2)));
+        steps.push(done(apply(3)));
+        steps.truncate(n);
+    }
     if !running {
         steps.push(StepReport {
             step: apply(2),
@@ -1234,9 +1339,12 @@ fn demo_job(name: &str) -> Option<Job> {
         });
         steps.push(done(apply(3)));
     }
-    let (_sender, inbox) = mpsc::channel();
+    let (sender, inbox) = mpsc::channel();
+    // Kept open, so the snapshot shows a switch at work, not one that
+    // stopped answering.
+    std::mem::forget(sender);
     Some(Job {
-        project: "My App".to_owned(),
+        project: "Burrow SSH".to_owned(),
         target,
         mode: Mode::Switch,
         steps,
@@ -1364,14 +1472,7 @@ fn row(
         Pos2::new(rect.left() + 32.0, rect.center().y),
         Vec2::splat(34.0),
     );
-    painter.rect_filled(badge, 7.0, theme::project_color(&project.color));
-    painter.text(
-        badge.center(),
-        Align2::CENTER_CENTER,
-        &project.initials,
-        theme::bold(14.0),
-        Color32::WHITE,
-    );
+    flyout::badge(ui, badge, project, 7.0, 14.0);
 
     // The text stops before the buttons; what does not fit ends in "…"
     // and the whole of it shows on hover.
@@ -1542,6 +1643,9 @@ fn paint_background(ui: &Ui) {
     // the contrast the user gets.
     let alpha = if std::env::var_os("WARREN_SNAPSHOTS").is_some() {
         255
+    } else if theme::has_mica() {
+        // Mica is already a blurred, dark tint.
+        24
     } else {
         120
     };
@@ -1625,7 +1729,7 @@ impl eframe::App for App {
                         self.go(
                             &ctx,
                             Page::Edit(Box::new(Editor::new(
-                                draft,
+                                *draft,
                                 false,
                                 self.store.favorites_file(),
                             ))),

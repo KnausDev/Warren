@@ -76,6 +76,10 @@ struct Watch {
     settings: Settings,
     state: State,
     read_at: Option<Instant>,
+    /// The desktop seen last time, to notice the user's own desktop.
+    last_desktop: Option<String>,
+    /// The desktop written down as home.
+    home: Option<String>,
 }
 
 impl Watch {
@@ -87,13 +91,19 @@ impl Watch {
             platform: WindowsPlatform::new(),
             state: State::default(),
             read_at: None,
+            last_desktop: None,
+            home: std::fs::read_to_string(warren_store::home_desktop_file())
+                .ok()
+                .map(|t| t.trim().to_owned()),
             settings,
             store,
         }
     }
 
     fn look(&mut self) {
-        if self.read_at.is_none_or(|at| at.elapsed() >= REREAD) {
+        let desktop = self.platform.current_desktop();
+        let moved = desktop != self.last_desktop;
+        if moved || self.read_at.is_none_or(|at| at.elapsed() >= REREAD) {
             self.read_at = Some(Instant::now());
             let settings = Settings::load(&self.store.settings_file());
             if settings.idle_seconds() != self.settings.idle_seconds() {
@@ -106,6 +116,25 @@ impl Watch {
                 self.state = state;
             }
         }
+        // Home is a desktop of no project, seen twice in a row: a new
+        // project desktop shows up in the state file a moment after Warren
+        // switches to it.
+        if !moved
+            && let Some(desktop) = &desktop
+            && self.home.as_ref() != Some(desktop)
+            && !self.state.is_project_desktop(desktop)
+        {
+            // Check again with the state as it is now.
+            if let Ok(state) = self.store.state() {
+                self.state = state;
+            }
+            if !self.state.is_project_desktop(desktop)
+                && std::fs::write(warren_store::home_desktop_file(), desktop).is_ok()
+            {
+                self.home = Some(desktop.clone());
+            }
+        }
+        self.last_desktop = desktop;
         if !self.settings.time_tracking() {
             let done = self.tracker.finish();
             self.write(done.into_iter().collect());
