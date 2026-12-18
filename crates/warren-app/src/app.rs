@@ -262,7 +262,7 @@ impl App {
             None => serve_others(&requests),
         };
         if snapshots.is_none()
-            && let Ok(exe) = std::env::current_exe()
+            && let Some(exe) = crate::system::own_exe()
         {
             let file = warren_store::app_path_file();
             if let Some(dir) = file.parent() {
@@ -1620,7 +1620,7 @@ impl eframe::App for App {
             Page::Ai(page) => {
                 paint_background(ui);
                 let area = ui.max_rect().shrink2(Vec2::new(18.0, 16.0));
-                let exe = std::env::current_exe().ok();
+                let exe = crate::system::own_exe();
                 match page.show(ui, area, exe.as_deref()) {
                     Some(AiAction::Back) => self.go(&ctx, Page::Add),
                     None if escape => self.go(&ctx, Page::Add),

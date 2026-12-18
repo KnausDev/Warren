@@ -149,6 +149,22 @@ Besides tools, the server offers commands (MCP prompts): `create-workspace`,
 Code lists them as `/mcp__warren__start-workspace` etc.; Claude Desktop lists
 them too.
 
+## Build and install
+
+Warren ships as one MSIX package: the tray app and the Command Palette
+extension.
+
+```powershell
+# Try it: registers the package for you (needs Developer Mode, unsigned).
+.\packaging\build.ps1 -Install
+
+# For the Microsoft Store: makes target\msix\Warren.msix (needs the Windows SDK).
+.\packaging\build.ps1 -Version 0.2.0.0
+```
+
+`cargo run -p warren-app` runs it without a package. Start with Windows then
+uses the Run key instead of the package's startup task.
+
 ## Try the planner
 
 ```sh

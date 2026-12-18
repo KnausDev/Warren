@@ -1,20 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  One package for the Microsoft Store: the tray app and the Command Palette
+  extension. The identity is the one Partner Center reserved for Warren
+  Workspaces (Store ID 9NKJBDZ19BHK).
+-->
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
   xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+  xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
   xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-  IgnorableNamespaces="uap uap3 com rescap">
+  IgnorableNamespaces="uap uap3 uap5 desktop com rescap">
   <Identity
-    Name="KnausDev.Warren.CommandPalette"
-    Publisher="CN=KnausDev"
+    Name="KnausDev.WarrenWorkspaces"
+    Publisher="CN=3DF06367-320B-4382-8D70-80BFBFB8B8A9"
     Version="0.1.0.0"
     ProcessorArchitecture="x64" />
   <Properties>
-    <DisplayName>Warren Workspaces for Command Palette</DisplayName>
+    <DisplayName>Warren Workspaces</DisplayName>
     <PublisherDisplayName>KnausDev</PublisherDisplayName>
-    <Logo>Assets\logo-50.png</Logo>
+    <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
   <Dependencies>
     <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
@@ -23,20 +30,42 @@
     <Resource Language="en-US" />
   </Resources>
   <Applications>
-    <Application Id="App" Executable="warren-command-palette.exe" EntryPoint="Windows.FullTrustApplication">
+    <Application Id="Warren" Executable="warren-app.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="Warren Workspaces"
+        Description="Switches your PC between projects, each on its own virtual desktop"
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png">
+        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" />
+      </uap:VisualElements>
+      <Extensions>
+        <!-- Settings, Start with Windows turns it on. Also in crates/warren-app/src/system.rs. -->
+        <uap5:Extension Category="windows.startupTask">
+          <uap5:StartupTask TaskId="WarrenStartup" Enabled="false" DisplayName="Warren Workspaces" />
+        </uap5:Extension>
+        <!-- So AI assistants and scripts can start the MCP server. Also in crates/warren-app/src/system.rs. -->
+        <uap3:Extension Category="windows.appExecutionAlias">
+          <uap3:AppExecutionAlias>
+            <desktop:ExecutionAlias Alias="warren-app.exe" />
+          </uap3:AppExecutionAlias>
+        </uap3:Extension>
+      </Extensions>
+    </Application>
+    <Application Id="CommandPalette" Executable="warren-command-palette.exe" EntryPoint="Windows.FullTrustApplication">
       <!-- Useless on its own, so it stays out of the Start menu. -->
       <uap:VisualElements
         DisplayName="Warren Workspaces for Command Palette"
         Description="Switches project workspaces from Command Palette and its Dock"
         BackgroundColor="transparent"
-        Square150x150Logo="Assets\logo-150.png"
-        Square44x44Logo="Assets\logo-44.png"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png"
         AppListEntry="none" />
       <Extensions>
         <com:Extension Category="windows.comServer">
           <com:ComServer>
             <com:ExeServer Executable="warren-command-palette.exe" DisplayName="Warren Workspaces">
-              <!-- Also in src/server.rs. -->
+              <!-- Also in crates/warren-command-palette/src/server.rs. -->
               <com:Class Id="2bd53410-4766-4d77-a4ff-d5da7fcd902e" DisplayName="Warren Workspaces" />
             </com:ExeServer>
           </com:ComServer>
