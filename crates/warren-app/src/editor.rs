@@ -314,6 +314,8 @@ pub struct Draft {
     pub initials: String,
     pub color: String,
     pub own_desktop: bool,
+    /// Goes straight to this project, e.g. "Ctrl+Alt+1". Empty for none.
+    pub hotkey: String,
     pub actions: Vec<DraftAction>,
 }
 
@@ -326,6 +328,7 @@ impl Draft {
             initials: raw.initials.unwrap_or_default(),
             color: raw.color.unwrap_or_else(|| COLORS[0].to_owned()),
             own_desktop: raw.own_desktop.unwrap_or(true),
+            hotkey: raw.hotkey.unwrap_or_default(),
             actions: raw.actions.iter().map(DraftAction::from_raw).collect(),
         }
     }
@@ -337,6 +340,7 @@ impl Draft {
             initials: String::new(),
             color: color.to_owned(),
             own_desktop: true,
+            hotkey: String::new(),
             actions,
         }
     }
@@ -384,6 +388,7 @@ impl Draft {
             initials: some(&self.initials),
             color: Some(self.color.clone()),
             own_desktop: (!self.own_desktop).then_some(false),
+            hotkey: some(&self.hotkey),
             actions,
         })
     }
@@ -626,10 +631,15 @@ impl Editor {
                 }
             });
             ui.add_space(2.0);
-            ui.checkbox(
-                &mut self.draft.own_desktop,
-                RichText::new("Open on its own desktop").font(theme::regular(13.0)),
-            );
+            ui.horizontal(|ui| {
+                ui.checkbox(
+                    &mut self.draft.own_desktop,
+                    RichText::new("Open on its own desktop").font(theme::regular(13.0)),
+                );
+                ui.add_space(16.0);
+                ui.label(RichText::new("Hotkey").font(theme::regular(13.0)));
+                field(ui, &mut self.draft.hotkey, 120.0, "e.g. Ctrl+Alt+1");
+            });
         });
     }
 

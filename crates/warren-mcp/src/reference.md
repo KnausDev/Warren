@@ -15,6 +15,7 @@ virtual desktop and runs its actions in order. Leaving undoes what
 | `initials` | no | One or two letters for the badge. Default: from the name. |
 | `color` | no | `#rrggbb`. Default: picked from the name. |
 | `own_desktop` | no | `false` opens it on the current desktop. Default `true`. |
+| `hotkey` | no | Switches to the project from any app, e.g. `"Ctrl+Alt+1"`. Only when the user asks for one. |
 | `actions` | no | What opens, in this order. |
 
 ## Actions

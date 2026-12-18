@@ -81,6 +81,14 @@ hotkey = "Win+Shift+Space"   # or "" to turn it off
 
 If another app already owns the keys, Warren says so.
 
+A project can have its own hotkey that switches straight to it. Set it in
+the project editor, or in the project file:
+
+```toml
+name = "My App"
+hotkey = "Ctrl+Alt+1"
+```
+
 ## Main window and Settings
 
 **Open Warren** in the tray menu or the flyout (or starting Warren again)

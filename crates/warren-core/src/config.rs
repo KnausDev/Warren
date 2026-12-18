@@ -42,6 +42,8 @@ pub enum ConfigError {
     EmptyName,
     #[error("color `{0}` must look like #rrggbb")]
     InvalidColor(String),
+    #[error("hotkey: {0}")]
+    InvalidHotkey(String),
     #[error("action {index}: {problem}")]
     Action {
         index: ActionIndex,
@@ -95,6 +97,9 @@ pub struct RawProject {
     pub color: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub own_desktop: Option<bool>,
+    /// Goes straight to the project from any app, e.g. "Ctrl+Alt+1".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hotkey: Option<String>,
     #[serde(default)]
     pub actions: Vec<RawAction>,
 }
@@ -250,6 +255,7 @@ impl RawProject {
             initials: Some(project.initials.clone()),
             color: Some(project.color.clone()),
             own_desktop: (!project.own_desktop).then_some(false),
+            hotkey: project.hotkey.clone(),
             actions: project.actions.iter().map(RawAction::from_action).collect(),
         }
     }
@@ -339,12 +345,21 @@ impl RawProject {
             })
             .collect::<Result<Vec<_>, _>>()?;
 
+        let hotkey = self
+            .hotkey
+            .map(|text| text.trim().to_owned())
+            .filter(|text| !text.is_empty());
+        if let Some(text) = &hotkey {
+            crate::hotkey::Hotkey::parse(text).map_err(ConfigError::InvalidHotkey)?;
+        }
+
         Ok(Project {
             id,
             name,
             initials,
             color,
             own_desktop: self.own_desktop.unwrap_or(true),
+            hotkey,
             actions,
         })
     }
@@ -496,6 +511,34 @@ mod tests {
             Err(ConfigError::Action { problem, .. }) => problem,
             other => panic!("expected an action problem, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn hotkeys_are_read_and_checked() {
+        let project = parse_project(
+            "p",
+            "name = \"P\"\nhotkey = \"Ctrl+Alt+1\"\n\
+             [[actions]]\nkind = \"command\"\nrun = \"npm run dev\"\non = \"devbox\"\n",
+        );
+        let project = project.expect("valid project");
+        assert_eq!(project.hotkey.as_deref(), Some("Ctrl+Alt+1"));
+        assert_eq!(
+            project.actions[0].kind,
+            ActionKind::Command {
+                run: "npm run dev".into(),
+            }
+        );
+        assert_eq!(project.actions[0].host, Host::Ssh("devbox".into()));
+        // Round trip through the editor's form of the file.
+        let again = RawProject::from_project(&project)
+            .to_toml()
+            .map(|text| parse_project("p", &text));
+        assert!(matches!(again, Ok(Ok(p)) if p == project));
+
+        assert!(matches!(
+            parse_project("p", "name = \"P\"\nhotkey = \"W\"\n"),
+            Err(ConfigError::InvalidHotkey(_))
+        ));
     }
 
     #[test]
