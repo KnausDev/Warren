@@ -227,6 +227,43 @@ pub fn window_manager_warning<'a>(running: impl IntoIterator<Item = &'a str>) ->
         })
 }
 
+/// Parts of Windows itself: their windows are not apps to add to a project.
+const SHELL_PROGRAMS: &[&str] = &[
+    "explorer.exe",
+    "applicationframehost.exe",
+    "systemsettings.exe",
+    "textinputhost.exe",
+    "shellexperiencehost.exe",
+    "startmenuexperiencehost.exe",
+    "searchhost.exe",
+    "lockapp.exe",
+];
+
+/// Store apps whose executable can't be started directly, but which have a
+/// command that starts them.
+const STORE_ALIASES: &[(&str, &str)] = &[
+    ("windowsterminal.exe", "wt.exe"),
+    ("notepad.exe", "notepad.exe"),
+];
+
+/// What to put in an app action to start the program running at `path`, or
+/// `None` when it can't be started that way (parts of Windows, most Store
+/// apps).
+pub fn program_to_add(path: &str) -> Option<String> {
+    let lower = path.to_ascii_lowercase().replace('/', "\\");
+    let exe = file_name(&lower);
+    if SHELL_PROGRAMS.contains(&exe) || lower.contains("\\windows\\systemapps\\") {
+        return None;
+    }
+    if lower.contains("\\windowsapps\\") {
+        return STORE_ALIASES
+            .iter()
+            .find(|(store, _)| *store == exe)
+            .map(|(_, alias)| (*alias).to_owned());
+    }
+    Some(path.to_owned())
+}
+
 /// Last lines of a command's error output, for error messages.
 pub fn tail(text: &str, lines: usize) -> String {
     let all: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
@@ -247,6 +284,29 @@ mod wm_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_programs_that_start_can_be_added() {
+        use super::program_to_add;
+        let zed = r"C:\Users\me\AppData\Local\Programs\Zed\Zed.exe";
+        assert_eq!(program_to_add(zed).as_deref(), Some(zed));
+        assert_eq!(program_to_add(r"C:\Windows\explorer.exe"), None);
+        assert_eq!(
+            program_to_add(r"C:\Windows\SystemApps\Shell\Thing.exe"),
+            None
+        );
+        assert_eq!(
+            program_to_add(
+                r"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal_1.0_x64\WindowsTerminal.exe"
+            )
+            .as_deref(),
+            Some("wt.exe")
+        );
+        assert_eq!(
+            program_to_add(r"C:\Program Files\WindowsApps\Some.App_1.0\App.exe"),
+            None
+        );
+    }
+
     use super::*;
 
     #[test]

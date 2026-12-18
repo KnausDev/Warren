@@ -24,8 +24,10 @@ use warren_store::{Mode, Store};
 use windows::Win32::Foundation::HWND;
 
 use crate::ai::{AiAction, AiPage};
+use crate::also_here::{self, Loose};
 use crate::editor::{self, Draft, Editor, EditorAction};
 use crate::flyout::{self, one_line};
+use crate::programs;
 use crate::system::{self, Instance};
 use crate::theme;
 use crate::tray::{Light, Tray};
@@ -116,6 +118,8 @@ enum Action {
     OpenFolder,
     Add,
     Edit(ProjectId),
+    /// Add a program that is open on the project's desktop to the project.
+    AddToProject(ProjectId, Loose),
     Quit,
     Hide,
 }
@@ -141,6 +145,8 @@ struct App {
     around: Option<(i32, i32)>,
     /// The project whose desktop the user is on, and when that was checked.
     on_desktop_of: Option<ProjectId>,
+    /// Programs open on that project's desktop that it did not open.
+    also_here: Vec<Loose>,
     /// The user is on a desktop that belongs to no project (like the
     /// desktop they started on).
     on_other_desktop: bool,
@@ -259,6 +265,7 @@ impl App {
             hotkey_problem: None,
             around: None,
             on_desktop_of: None,
+            also_here: Vec::new(),
             on_other_desktop: false,
             desktop_checked: None,
             query: String::new(),
@@ -302,6 +309,8 @@ impl App {
     }
 
     fn show(&mut self, ctx: &egui::Context, around: Option<(i32, i32)>) {
+        // Names for "Also on this desktop".
+        programs::load(ctx);
         self.reload();
         self.warning = WindowsPlatform::new()
             .conflicts()
@@ -333,6 +342,19 @@ impl App {
                 .map(|(id, _)| id.clone())
         });
         self.on_other_desktop = current.is_some() && self.on_desktop_of.is_none();
+        self.also_here = match (&self.on_desktop_of, &self.catalog) {
+            (Some(id), Ok(catalog)) if self.snapshots.is_none() => {
+                catalog.get(id).map_or_else(Vec::new, |project| {
+                    also_here::loose(
+                        project,
+                        &self.state,
+                        WindowsPlatform::new().windows_here(),
+                        programs::installed().unwrap_or_default(),
+                    )
+                })
+            }
+            _ => Vec::new(),
+        };
     }
 
     fn size(&self) -> Vec2 {
@@ -451,6 +473,7 @@ impl App {
                 self.state = demo.state;
                 self.on_desktop_of = demo.on_desktop_of;
                 self.on_other_desktop = demo.on_other_desktop;
+                self.also_here = demo.also_here;
                 self.query = demo.query;
                 self.job = demo.job;
             }
@@ -573,6 +596,17 @@ impl App {
             }
             Action::Add => self.go(ctx, Page::Add),
             Action::Edit(id) => self.edit(ctx, &id),
+            Action::AddToProject(id, loose) => {
+                let project = self.catalog.as_ref().ok().and_then(|c| c.get(&id)).cloned();
+                if let Some(project) = project {
+                    if let Err(err) = also_here::add(&self.store, &project, &loose) {
+                        self.hotkey_problem = None;
+                        self.warning = Some(err);
+                    }
+                    self.reload();
+                    self.check_desktop();
+                }
+            }
             Action::Quit => self.handle(ctx, Request::Quit),
             Action::Hide => self.hide(ctx),
         }
@@ -886,6 +920,12 @@ impl App {
                             }
                             None => action.take(),
                         };
+                        if place != flyout::Where::Away
+                            && !self.also_here.is_empty()
+                            && let Some(loose) = flyout::also_here(ui, &self.also_here, busy)
+                        {
+                            action = Some(Action::AddToProject(project.id.clone(), loose));
+                        }
                     }
                     _ => {
                         ui.add_space(8.0);
@@ -949,6 +989,7 @@ struct Demo {
     state: State,
     on_desktop_of: Option<ProjectId>,
     on_other_desktop: bool,
+    also_here: Vec<Loose>,
     query: String,
     job: Option<Job>,
 }
@@ -1011,6 +1052,16 @@ fn demo(name: &str) -> Demo {
         catalog,
         on_desktop_of: if away { None } else { state.current.clone() },
         on_other_desktop: away,
+        also_here: if name == "demo" {
+            vec![Loose {
+                name: "Spotify".to_owned(),
+                program: r"C:\Apps\Spotify\Spotify.exe".to_owned(),
+                window: 0,
+                process: warren_core::state::ProcessIdentity { pid: 0, started: 0 },
+            }]
+        } else {
+            Vec::new()
+        },
         state,
         job: demo_job(name),
         query: if name == "demo-search" {

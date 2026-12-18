@@ -20,3 +20,5 @@ mod win32;
 pub use error::PlatformError;
 #[cfg(windows)]
 pub use platform::WindowsPlatform;
+#[cfg(windows)]
+pub use win32::ShownWindow;

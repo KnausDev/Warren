@@ -5,6 +5,7 @@ use std::ffi::c_void;
 
 use warren_core::state::ProcessIdentity;
 use windows::Win32::Foundation::{BOOL, CloseHandle, FILETIME, HANDLE, HWND, LPARAM, WPARAM};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::NetworkManagement::IpHelper::{
     GetExtendedTcpTable, MIB_TCP6TABLE_OWNER_PID, MIB_TCPTABLE_OWNER_PID,
     TCP_TABLE_OWNER_PID_LISTENER,
@@ -19,8 +20,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongW, GetWindowTextLengthW,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, PostMessageW, SW_RESTORE,
-    SetForegroundWindow, ShowWindow, WM_CLOSE, WS_EX_TOOLWINDOW,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, PostMessageW,
+    SW_RESTORE, SetForegroundWindow, ShowWindow, WM_CLOSE, WS_EX_TOOLWINDOW,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 
@@ -113,6 +114,13 @@ fn open(
 
 /// PID plus start time, and the lowercase image file name.
 pub fn process_info(pid: u32) -> Option<(ProcessIdentity, String)> {
+    let (identity, path) = process_path(pid)?;
+    let exe = crate::parse::file_name(&path).to_ascii_lowercase();
+    Some((identity, exe))
+}
+
+/// PID plus start time, and the full path of the program.
+pub fn process_path(pid: u32) -> Option<(ProcessIdentity, String)> {
     if pid == 0 {
         return None;
     }
@@ -131,8 +139,65 @@ pub fn process_info(pid: u32) -> Option<(ProcessIdentity, String)> {
         .ok()?;
     }
     let path = String::from_utf16_lossy(&buf[..len as usize]);
-    let exe = crate::parse::file_name(&path).to_ascii_lowercase();
-    Some((ProcessIdentity { pid, started }, exe))
+    Some((ProcessIdentity { pid, started }, path))
+}
+
+/// A window the user can see on the desktop they are on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShownWindow {
+    pub handle: u64,
+    pub process: ProcessIdentity,
+    /// Full path of the program's executable.
+    pub program: String,
+    pub title: String,
+}
+
+/// App windows on the current desktop. Windows on other desktops, and
+/// suspended Store apps, are cloaked by the shell; those are left out.
+pub fn shown_windows() -> Vec<ShownWindow> {
+    let mut all: Vec<HWND> = Vec::new();
+    // SAFETY: as in `app_windows`.
+    unsafe {
+        let _ = EnumWindows(Some(collect), LPARAM(&mut all as *mut Vec<HWND> as isize));
+    }
+    let mut cache: BTreeMap<u32, Option<(ProcessIdentity, String)>> = BTreeMap::new();
+    all.into_iter()
+        .filter(|&h| is_app_window(h) && !cloaked(h))
+        .filter_map(|h| {
+            let pid = window_pid(h);
+            let (process, program) = cache
+                .entry(pid)
+                .or_insert_with(|| process_path(pid))
+                .clone()?;
+            Some(ShownWindow {
+                handle: h.0 as usize as u64,
+                process,
+                program,
+                title: window_title(h),
+            })
+        })
+        .collect()
+}
+
+fn cloaked(h: HWND) -> bool {
+    let mut value = 0u32;
+    // SAFETY: `value` is a u32 that outlives the call, as DWMWA_CLOAKED needs.
+    let read = unsafe {
+        DwmGetWindowAttribute(
+            h,
+            DWMWA_CLOAKED,
+            (&mut value as *mut u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        )
+    };
+    read.is_ok() && value != 0
+}
+
+fn window_title(h: HWND) -> String {
+    let mut buf = [0u16; 512];
+    // SAFETY: `buf` outlives the call; the length passed is its size.
+    let len = unsafe { GetWindowTextW(h, &mut buf) };
+    String::from_utf16_lossy(&buf[..len.max(0) as usize])
 }
 
 fn start_time(process: &OwnedProcess) -> Option<u64> {

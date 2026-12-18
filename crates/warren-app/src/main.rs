@@ -10,6 +10,8 @@
 #[cfg(windows)]
 mod ai;
 #[cfg(windows)]
+mod also_here;
+#[cfg(windows)]
 mod app;
 #[cfg(windows)]
 mod editor;
