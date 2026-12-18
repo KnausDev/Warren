@@ -141,7 +141,7 @@ impl Platform for WindowsPlatform {
     ) -> Result<Vec<Resource>, PlatformError> {
         let target = desktop.and_then(parse_desktop_id);
         let resources = match &action.kind {
-            ActionKind::App { program, args } => open_app(program, args, target)?,
+            ActionKind::App { program, args } => open_app(program, args, &action.env, target)?,
             ActionKind::Website { url } => open_website(url, target)?,
             ActionKind::SteamGame { app_id } => {
                 shell_open(&format!("steam://rungameid/{app_id}"))?;
@@ -158,10 +158,11 @@ impl Platform for WindowsPlatform {
                     .start_command
                     .as_deref()
                     .unwrap_or("docker compose up -d");
-                run::shell(
+                run::shell_with(
                     &action.host,
                     script,
                     Some(dir),
+                    &action.env,
                     "starting the containers",
                     COMPOSE_TIMEOUT,
                 )?;
@@ -177,10 +178,11 @@ impl Platform for WindowsPlatform {
                         .stop_command
                         .as_deref()
                         .unwrap_or("docker compose stop");
-                    let _ = run::shell(
+                    let _ = run::shell_with(
                         &action.host,
                         stop,
                         Some(dir),
+                        &action.env,
                         "stopping the containers",
                         COMPOSE_TIMEOUT,
                     );
@@ -189,11 +191,18 @@ impl Platform for WindowsPlatform {
                 resources
             }
             ActionKind::Command { run } => {
-                run::shell(&action.host, run, None, "the command", COMMAND_TIMEOUT)?;
+                run::shell_with(
+                    &action.host,
+                    run,
+                    None,
+                    &action.env,
+                    "the command",
+                    COMMAND_TIMEOUT,
+                )?;
                 Vec::new()
             }
             ActionKind::Service { run, dir } => {
-                crate::service::start(&action.host, run, dir.as_deref())?
+                crate::service::start(&action.host, run, dir.as_deref(), &action.env)?
             }
         };
         // A single-instance app may have pulled focus to another desktop.
@@ -232,17 +241,26 @@ impl Platform for WindowsPlatform {
                     UndoReason::PortNeeded { port, .. } => format!("freeing port {port}"),
                     _ => "stopping the containers".to_owned(),
                 };
-                run::shell(&action.host, script, Some(dir), &what, COMPOSE_TIMEOUT).map(|_| ())
+                run::shell_with(
+                    &action.host,
+                    script,
+                    Some(dir),
+                    &action.env,
+                    &what,
+                    COMPOSE_TIMEOUT,
+                )
+                .map(|_| ())
             }
             ActionKind::Service { .. } => {
                 crate::service::stop(resources);
                 Ok(())
             }
             ActionKind::Command { .. } => match &action.stop_command {
-                Some(stop) => run::shell(
+                Some(stop) => run::shell_with(
                     &action.host,
                     stop,
                     None,
+                    &action.env,
                     "the stop command",
                     COMMAND_TIMEOUT,
                 )
@@ -318,6 +336,7 @@ fn move_to(window: &AppWindow, target: Option<GUID>) {
 fn open_app(
     program: &str,
     args: &[String],
+    env: &BTreeMap<String, String>,
     target: Option<GUID>,
 ) -> Result<Vec<Resource>, PlatformError> {
     if let Some(app_id) = parse::store_app_id(program) {
@@ -341,6 +360,7 @@ fn open_app(
     let before = handles(&win32::app_windows());
     let child = Command::new(&program_path)
         .args(args)
+        .envs(env)
         .spawn()
         .map_err(|source| PlatformError::Launch {
             program: program.to_owned(),

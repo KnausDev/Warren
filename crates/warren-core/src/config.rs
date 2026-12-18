@@ -23,6 +23,8 @@
 //! url = "https://my-app.example.dev"
 //! ```
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::model::{
@@ -44,6 +46,8 @@ pub enum ConfigError {
     InvalidColor(String),
     #[error("hotkey: {0}")]
     InvalidHotkey(String),
+    #[error("env: `{0}` is not a variable name (letters, digits and _, not starting with a digit)")]
+    InvalidEnvName(String),
     #[error("action {index}: {problem}")]
     Action {
         index: ActionIndex,
@@ -100,6 +104,9 @@ pub struct RawProject {
     /// Goes straight to the project from any app, e.g. "Ctrl+Alt+1".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hotkey: Option<String>,
+    /// Environment variables for everything the project starts.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
     #[serde(default)]
     pub actions: Vec<RawAction>,
 }
@@ -270,6 +277,7 @@ impl RawProject {
             color: Some(project.color.clone()),
             own_desktop: (!project.own_desktop).then_some(false),
             hotkey: project.hotkey.clone(),
+            env: project.env.clone(),
             actions: project.actions.iter().map(RawAction::from_action).collect(),
         }
     }
@@ -347,15 +355,24 @@ impl RawProject {
 
         let initials = self.initials.unwrap_or_else(|| initials_from(&name));
 
+        if let Some(bad) = self.env.keys().find(|name| !is_env_name(name)) {
+            return Err(ConfigError::InvalidEnvName(bad.clone()));
+        }
+        let env = self.env;
         let actions = self
             .actions
             .into_iter()
             .enumerate()
             .map(|(i, raw)| {
-                raw.resolve().map_err(|problem| ConfigError::Action {
-                    index: ActionIndex(i),
-                    problem,
-                })
+                raw.resolve()
+                    .map(|action| Action {
+                        env: env.clone(),
+                        ..action
+                    })
+                    .map_err(|problem| ConfigError::Action {
+                        index: ActionIndex(i),
+                        problem,
+                    })
             })
             .collect::<Result<Vec<_>, _>>()?;
 
@@ -374,6 +391,7 @@ impl RawProject {
             color,
             own_desktop: self.own_desktop.unwrap_or(true),
             hotkey,
+            env,
             actions,
         })
     }
@@ -500,8 +518,19 @@ impl RawAction {
             start_command: self.start_command,
             stop_command: self.stop_command,
             health_url,
+            env: BTreeMap::new(),
         })
     }
+}
+
+/// A name a shell takes as a variable: `DATABASE_URL`, `_x`, not `1A` or
+/// `A-B`.
+fn is_env_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 fn is_hex_color(s: &str) -> bool {
@@ -615,6 +644,32 @@ mod tests {
         assert!(matches!(
             parse_project("p", "name = \"P\"\nhotkey = \"W\"\n"),
             Err(ConfigError::InvalidHotkey(_))
+        ));
+    }
+
+    #[test]
+    fn env_reaches_every_action() {
+        let project = parse_project(
+            "p",
+            "name = \"P\"\n[env]\nDATABASE_URL = \"postgres://localhost/app\"\nAPP_ENV = \"local\"\n\
+             [[actions]]\nkind = \"service\"\nrun = \"npm run dev\"\n\
+             [[actions]]\nkind = \"compose\"\ndir = \"~/src/app\"\non = \"devbox\"\n",
+        )
+        .expect("valid project");
+        assert_eq!(project.env.len(), 2);
+        assert!(project.actions.iter().all(|a| a.env == project.env));
+        assert_eq!(
+            project.env.get("APP_ENV").map(String::as_str),
+            Some("local")
+        );
+        let again = RawProject::from_project(&project)
+            .to_toml()
+            .map(|text| parse_project("p", &text));
+        assert!(matches!(again, Ok(Ok(p)) if p == project));
+
+        assert!(matches!(
+            parse_project("p", "name = \"P\"\n[env]\n\"APP-ENV\" = \"x\"\n"),
+            Err(ConfigError::InvalidEnvName(name)) if name == "APP-ENV"
         ));
     }
 

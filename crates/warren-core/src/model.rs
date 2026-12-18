@@ -4,6 +4,7 @@
 //! so the rest of the crate never has to deal with missing or contradictory
 //! fields.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -67,6 +68,8 @@ pub struct Project {
     pub own_desktop: bool,
     /// Goes straight to the project from any app, e.g. "Ctrl+Alt+1".
     pub hotkey: Option<String>,
+    /// Environment variables for everything the project starts.
+    pub env: BTreeMap<String, String>,
     pub actions: Vec<Action>,
 }
 
@@ -108,6 +111,9 @@ pub struct Action {
     pub stop_command: Option<String>,
     /// A web address that answers when the action is up.
     pub health_url: Option<String>,
+    /// The project's environment variables, for the programs, commands and
+    /// containers this action starts, here or on another computer.
+    pub env: BTreeMap<String, String>,
 }
 
 /// What an action opens or starts.

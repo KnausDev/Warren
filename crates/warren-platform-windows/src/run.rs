@@ -1,6 +1,7 @@
 //! Running commands on this PC or over SSH, always with a timeout and never
 //! with a console window popping up.
 
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
@@ -33,22 +34,35 @@ pub fn shell(
     what: &str,
     timeout: Duration,
 ) -> Result<Output, PlatformError> {
+    shell_with(host, script, dir, &BTreeMap::new(), what, timeout)
+}
+
+/// [`shell`] with the project's environment variables.
+pub fn shell_with(
+    host: &Host,
+    script: &str,
+    dir: Option<&str>,
+    env: &BTreeMap<String, String>,
+    what: &str,
+    timeout: Duration,
+) -> Result<Output, PlatformError> {
     let mut command = match host {
         Host::Local => {
             let mut command = Command::new("cmd");
-            command.arg("/D").arg("/C").raw_arg(script);
+            command.arg("/D").arg("/C").raw_arg(script).envs(env);
             if let Some(dir) = dir {
                 command.current_dir(expand_home(dir));
             }
             command
         }
         Host::Ssh(alias) => {
+            let exports = crate::parse::export_env(env);
             let remote = match dir {
                 Some(dir) => format!(
-                    "{REMOTE_PATH_PREFIX} cd {} && {script}",
+                    "{REMOTE_PATH_PREFIX} {exports} cd {} && {script}",
                     crate::parse::shell_dir(dir)
                 ),
-                None => format!("{REMOTE_PATH_PREFIX} {script}"),
+                None => format!("{REMOTE_PATH_PREFIX} {exports} {script}"),
             };
             let mut command = Command::new("ssh");
             command

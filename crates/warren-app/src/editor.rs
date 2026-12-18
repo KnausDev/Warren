@@ -350,6 +350,8 @@ pub struct Draft {
     pub own_desktop: bool,
     /// Goes straight to this project, e.g. "Ctrl+Alt+1". Empty for none.
     pub hotkey: String,
+    /// Environment variables, one `NAME=value` per line.
+    pub env: String,
     pub actions: Vec<DraftAction>,
     /// Windows already open that become the project's own when it is
     /// saved: for a project made from this desktop.
@@ -366,6 +368,12 @@ impl Draft {
             color: raw.color.unwrap_or_else(|| COLORS[0].to_owned()),
             own_desktop: raw.own_desktop.unwrap_or(true),
             hotkey: raw.hotkey.unwrap_or_default(),
+            env: raw
+                .env
+                .iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
             actions: raw.actions.iter().map(DraftAction::from_raw).collect(),
             adopt: Vec::new(),
         }
@@ -379,6 +387,7 @@ impl Draft {
             color: color.to_owned(),
             own_desktop: true,
             hotkey: String::new(),
+            env: String::new(),
             actions,
             adopt: Vec::new(),
         }
@@ -441,9 +450,65 @@ impl Draft {
             color: Some(self.color.clone()),
             own_desktop: (!self.own_desktop).then_some(false),
             hotkey: some(&self.hotkey),
+            env: parse_env(&self.env).map_err(|e| (None, e))?,
             actions,
         })
     }
+
+    /// How many variables the text sets.
+    fn env_count(&self) -> usize {
+        self.env.lines().filter(|l| l.contains('=')).count()
+    }
+}
+
+/// `NAME=value` lines as variables. Blank lines and `#` comments are
+/// skipped; the value is everything after the first `=`, as written.
+fn parse_env(text: &str) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let mut env = std::collections::BTreeMap::new();
+    for (n, line) in text.lines().enumerate() {
+        let line = line.trim_start();
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((name, value)) = line.split_once('=') else {
+            return Err(format!(
+                "Environment variables, line {}: write it as NAME=value.",
+                n + 1
+            ));
+        };
+        env.insert(name.trim().to_owned(), value.to_owned());
+    }
+    Ok(env)
+}
+
+/// The project's environment variables, as text.
+fn env_detail(ui: &mut Ui, env: &mut String) {
+    ui.label(RichText::new("Environment variables").font(theme::bold(15.0)));
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new(
+            "For every program, command, service and container this project starts, \
+             here or on another computer. One NAME=value per line.",
+        )
+        .font(theme::regular(13.0))
+        .color(theme::QUIET),
+    );
+    ui.add_space(8.0);
+    ui.add(
+        TextEdit::multiline(env)
+            .font(egui::TextStyle::Monospace)
+            .desired_width(f32::INFINITY)
+            .desired_rows(10)
+            .hint_text("APP_ENV=local\nDATABASE_URL=postgres://localhost/my_app"),
+    );
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new(
+            "They are saved in the project file as plain text, so keep passwords and keys out.",
+        )
+        .font(theme::regular(12.0))
+        .color(theme::HINT),
+    );
 }
 
 /// The action a validation error is about, to select it.
@@ -557,6 +622,8 @@ pub struct Editor {
     /// The project is open; only edits that keep its actions in place work.
     pub open: bool,
     confirm_delete: bool,
+    /// The right side shows the project's environment variables.
+    env_open: bool,
     /// What the forms offer to pick from.
     sources: Sources,
 }
@@ -580,6 +647,7 @@ impl Editor {
             error: None,
             open,
             confirm_delete: false,
+            env_open: false,
             sources: Sources {
                 burrow: Burrow::look(),
                 favorites: Favorites::load(&favorites_file),
@@ -614,7 +682,12 @@ impl Editor {
         self.action_list(ui, left);
         let right = right.with_min_x(right.left() + 10.0);
         theme_card(ui, right);
-        if let Some(index) = self.selected.filter(|i| *i < self.draft.actions.len()) {
+        if self.env_open {
+            ui.scope_builder(
+                UiBuilder::new().max_rect(right.shrink2(Vec2::new(16.0, 14.0))),
+                |ui| env_detail(ui, &mut self.draft.env),
+            );
+        } else if let Some(index) = self.selected.filter(|i| *i < self.draft.actions.len()) {
             let open = self.open;
             let sources = &mut self.sources;
             ui.scope_builder(
@@ -691,6 +764,20 @@ impl Editor {
                 ui.add_space(16.0);
                 ui.label(RichText::new("Hotkey").font(theme::regular(13.0)));
                 field(ui, &mut self.draft.hotkey, 120.0, "e.g. Ctrl+Alt+1");
+                ui.add_space(16.0);
+                let label = match self.draft.env_count() {
+                    0 => "Environment variables".to_owned(),
+                    n => format!("Environment variables ({n})"),
+                };
+                if ui
+                    .selectable_label(
+                        self.env_open,
+                        RichText::new(label).font(theme::regular(13.0)),
+                    )
+                    .clicked()
+                {
+                    self.env_open = true;
+                }
             });
         });
     }
@@ -756,6 +843,7 @@ impl Editor {
                         );
                         if response.clicked() {
                             self.selected = Some(i);
+                            self.env_open = false;
                         }
                     }
                 });

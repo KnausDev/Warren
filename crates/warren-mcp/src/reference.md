@@ -16,6 +16,7 @@ virtual desktop and runs its actions in order. Leaving undoes what
 | `color` | no | `#rrggbb`. Default: picked from the name. |
 | `own_desktop` | no | `false` opens it on the current desktop. Default `true`. |
 | `hotkey` | no | Switches to the project from any app, e.g. `"Ctrl+Alt+1"`. Only when the user asks for one. |
+| `env` | no | Environment variables for everything the project starts, here and over SSH: `{"APP_ENV": "local"}`. Names are letters, digits and `_`. Never put passwords or keys here: the file is plain text. |
 | `actions` | no | What opens, in this order. |
 
 ## Actions
