@@ -124,7 +124,7 @@ fn serve(client: File, hub: &Sender<ToHub>, on_command: &dyn Fn(Command)) -> io:
     Ok(())
 }
 
-fn write_line(mut pipe: &File, value: &impl Serialize) -> io::Result<()> {
+pub(crate) fn write_line(mut pipe: &File, value: &impl Serialize) -> io::Result<()> {
     let mut line = serde_json::to_vec(value)?;
     line.push(b'\n');
     pipe.write_all(&line)
@@ -176,12 +176,12 @@ fn create_pipe(first: bool) -> io::Result<File> {
 /// Sends a command to the running app. Fails with `NotFound` when it is not
 /// running.
 pub fn send(command: &Command) -> io::Result<()> {
-    write_line(&connect()?, command)
+    write_line(&connect(PIPE)?, command)
 }
 
 /// What the app reports, until it ends.
 pub fn watch() -> io::Result<impl Iterator<Item = Snapshot>> {
-    let pipe = connect()?;
+    let pipe = connect(PIPE)?;
     write_line(&pipe, &Command::Watch)?;
     Ok(BufReader::new(pipe)
         .lines()
@@ -189,10 +189,10 @@ pub fn watch() -> io::Result<impl Iterator<Item = Snapshot>> {
         .map_while(|line| serde_json::from_str(&line).ok()))
 }
 
-fn connect() -> io::Result<File> {
+pub(crate) fn connect(name: &str) -> io::Result<File> {
     let mut attempts = 0;
     loop {
-        match OpenOptions::new().read(true).write(true).open(PIPE) {
+        match OpenOptions::new().read(true).write(true).open(name) {
             // Another client has just taken the free instance.
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) && attempts < 20 => {
                 attempts += 1;

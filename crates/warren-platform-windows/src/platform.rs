@@ -25,6 +25,8 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Docker Compose may pull images; give it time.
 const COMPOSE_TIMEOUT: Duration = Duration::from_secs(300);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long a tunnel may take to come up before Warren moves on.
+const TUNNEL_TIMEOUT: Duration = Duration::from_secs(10);
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// The Windows platform. Holds no state of its own: everything Warren needs
@@ -118,8 +120,10 @@ impl Platform for WindowsPlatform {
                 Vec::new()
             }
             ActionKind::Open { path } => open_path(path, target)?,
-            ActionKind::Tunnel { .. } => {
-                return Err(PlatformError::Unsupported("Burrow SSH tunnels".into()));
+            ActionKind::Tunnel { name } => {
+                warren_ipc::burrow_pipe::switch(name, true, TUNNEL_TIMEOUT)
+                    .map_err(|e| PlatformError::Tunnel(e.to_string()))?;
+                vec![Resource::Tunnel { name: name.clone() }]
             }
             ActionKind::Compose { dir } => {
                 let script = action
@@ -164,7 +168,10 @@ impl Platform for WindowsPlatform {
                 close_windows(resources, action.shutdown);
                 Ok(())
             }
-            ActionKind::Tunnel { .. } => Ok(()),
+            ActionKind::Tunnel { name } => {
+                warren_ipc::burrow_pipe::switch(name, false, TUNNEL_TIMEOUT)
+                    .map_err(|e| PlatformError::Tunnel(e.to_string()))
+            }
             ActionKind::Compose { dir } => {
                 let remove = matches!(action.when_leaving, WhenLeaving::Remove);
                 let script = match (&action.stop_command, remove) {
