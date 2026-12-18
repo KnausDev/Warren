@@ -98,10 +98,13 @@ impl App {
             return;
         }
         let id = ViewportId::from_hash_of("warren-main");
-        let builder = ViewportBuilder::default()
+        let mut builder = ViewportBuilder::default()
             .with_title("Warren")
             .with_inner_size([1040.0, 700.0])
             .with_min_inner_size([780.0, 520.0]);
+        if let Some(logo) = theme::logo() {
+            builder = builder.with_icon(logo);
+        }
         ctx.show_viewport_immediate(id, builder, |ctx, _class| {
             if std::mem::take(&mut self.main.raise) {
                 ctx.send_viewport_cmd(ViewportCommand::Visible(true));

@@ -4,13 +4,16 @@ use std::collections::BTreeMap;
 use std::ffi::c_void;
 
 use warren_core::state::ProcessIdentity;
-use windows::Win32::Foundation::{BOOL, CloseHandle, FILETIME, HANDLE, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{
+    BOOL, CloseHandle, ERROR_SUCCESS, FILETIME, HANDLE, HWND, LPARAM, WPARAM,
+};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::NetworkManagement::IpHelper::{
     GetExtendedTcpTable, MIB_TCP6TABLE_OWNER_PID, MIB_TCPTABLE_OWNER_PID,
     TCP_TABLE_OWNER_PID_LISTENER,
 };
 use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6};
+use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows::Win32::System::Registry::{
     HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW,
 };
@@ -142,6 +145,22 @@ pub fn process_path(pid: u32) -> Option<(ProcessIdentity, String)> {
     Some((ProcessIdentity { pid, started }, path))
 }
 
+/// The app ID of a Store app's process, e.g. `Claude_abc123!Claude`.
+/// Programs that are not Store apps have none.
+pub fn app_id(pid: u32) -> Option<String> {
+    let process = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+    let mut buf = [0u16; 512];
+    let mut len = buf.len() as u32;
+    // SAFETY: `buf` and `len` outlive the call; `len` holds the buffer size
+    // in characters.
+    let result = unsafe { GetApplicationUserModelId(process.0, &mut len, PWSTR(buf.as_mut_ptr())) };
+    if result != ERROR_SUCCESS {
+        return None;
+    }
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Some(String::from_utf16_lossy(&buf[..end])).filter(|id| !id.is_empty())
+}
+
 /// A window the user can see on the desktop they are on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShownWindow {
@@ -150,6 +169,10 @@ pub struct ShownWindow {
     /// Full path of the program's executable.
     pub program: String,
     pub title: String,
+    /// The app ID, for a Store app.
+    pub app_id: Option<String>,
+    /// The folder it shows, for an Explorer window.
+    pub folder: Option<String>,
 }
 
 /// App windows on the current desktop. Windows on other desktops, and
@@ -160,20 +183,38 @@ pub fn shown_windows() -> Vec<ShownWindow> {
     unsafe {
         let _ = EnumWindows(Some(collect), LPARAM(&mut all as *mut Vec<HWND> as isize));
     }
-    let mut cache: BTreeMap<u32, Option<(ProcessIdentity, String)>> = BTreeMap::new();
+    let mut cache: BTreeMap<u32, Option<(ProcessIdentity, String, Option<String>)>> =
+        BTreeMap::new();
+    let mut folders = None;
     all.into_iter()
         .filter(|&h| is_app_window(h) && !cloaked(h))
         .filter_map(|h| {
             let pid = window_pid(h);
-            let (process, program) = cache
+            let (process, program, app_id) = cache
                 .entry(pid)
-                .or_insert_with(|| process_path(pid))
+                .or_insert_with(|| {
+                    let (process, program) = process_path(pid)?;
+                    let packaged = program.to_ascii_lowercase().contains("\\windowsapps\\");
+                    let app_id = if packaged { app_id(pid) } else { None };
+                    Some((process, program, app_id))
+                })
                 .clone()?;
+            let handle = h.0 as usize as u64;
+            let folder = if crate::parse::file_name(&program).eq_ignore_ascii_case("explorer.exe") {
+                folders
+                    .get_or_insert_with(crate::shell::explorer_folders)
+                    .get(&handle)
+                    .cloned()
+            } else {
+                None
+            };
             Some(ShownWindow {
-                handle: h.0 as usize as u64,
+                handle,
                 process,
                 program,
                 title: window_title(h),
+                app_id,
+                folder,
             })
         })
         .collect()

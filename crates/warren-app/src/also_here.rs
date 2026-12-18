@@ -12,12 +12,14 @@ use warren_platform_windows::apps::InstalledApp;
 use warren_platform_windows::parse::{exe_name, file_name, program_to_add};
 use warren_store::Store;
 
-/// A program with a window here that is not part of the project.
+/// A program or folder with a window here that is not part of the project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Loose {
     /// What people call it, e.g. "Spotify".
     pub name: String,
-    /// What an app action would run.
+    /// `App` for a program, `Open` for a folder open in Explorer.
+    pub kind: RawKind,
+    /// What an app action would run, or the folder to open.
     pub program: String,
     /// One of its windows, to remember as the action's own.
     pub window: u64,
@@ -32,12 +34,13 @@ pub fn loose(
     installed: &[InstalledApp],
 ) -> Vec<Loose> {
     let (handles, processes) = owned(state.project(&project.id));
-    // Its apps, even when Warren lost track of their windows.
+    // Its apps and folders, even when Warren lost track of their windows.
     let apps: BTreeSet<String> = project
         .actions
         .iter()
         .filter_map(|a| match &a.kind {
             ActionKind::App { program, .. } => Some(exe_name(program)),
+            ActionKind::Open { path } => Some(folder_key(path)),
             _ => None,
         })
         .collect();
@@ -99,10 +102,29 @@ fn pick(
     let mut seen = BTreeSet::new();
     let mut found = Vec::new();
     for window in shown {
-        if handles.contains(&window.handle) || processes.contains(&window.process) {
+        if handles.contains(&window.handle) {
             continue;
         }
-        let Some(program) = program_to_add(&window.program) else {
+        // Every Explorer window shares one process, so only the window
+        // says whether a folder belongs to a project.
+        if let Some(folder) = &window.folder {
+            let key = folder_key(folder);
+            if apps.contains(&key) || !seen.insert(key) {
+                continue;
+            }
+            found.push(Loose {
+                name: folder_name(folder),
+                kind: RawKind::Open,
+                program: folder.clone(),
+                window: window.handle,
+                process: window.process,
+            });
+            continue;
+        }
+        if processes.contains(&window.process) {
+            continue;
+        }
+        let Some(program) = program_to_add(&window.program, window.app_id.as_deref()) else {
             continue;
         };
         if apps.contains(&exe_name(&program)) || apps.contains(&exe_name(&window.program)) {
@@ -112,7 +134,8 @@ fn pick(
             continue;
         }
         found.push(Loose {
-            name: name_of(&window.program, &window.title, installed),
+            name: name_of(&program, &window.program, &window.title, installed),
+            kind: RawKind::App,
             program,
             window: window.handle,
             process: window.process,
@@ -122,11 +145,24 @@ fn pick(
     found
 }
 
-/// The Start menu name of the program, else its file name.
-fn name_of(path: &str, title: &str, installed: &[InstalledApp]) -> String {
+/// How folders are compared: `C:\Code\` and `c:\code` are the same.
+fn folder_key(path: &str) -> String {
+    path.trim_end_matches(['\\', '/']).to_lowercase()
+}
+
+/// A folder's own name, e.g. "my-app" for `C:\Code\my-app`.
+fn folder_name(path: &str) -> String {
+    let trimmed = path.trim_end_matches(['\\', '/']);
+    let name = file_name(trimmed);
+    if name.is_empty() { path } else { name }.to_owned()
+}
+
+/// The Start menu name of the program, else its file name. `program` is
+/// what the action runs, `path` the executable behind the window.
+fn name_of(program: &str, path: &str, title: &str, installed: &[InstalledApp]) -> String {
     if let Some(app) = installed
         .iter()
-        .find(|a| a.program.eq_ignore_ascii_case(path))
+        .find(|a| a.program.eq_ignore_ascii_case(program) || a.program.eq_ignore_ascii_case(path))
     {
         return app.name.clone();
     }
@@ -157,8 +193,11 @@ pub fn add(store: &Store, project: &Project, loose: &Loose) -> Result<(), String
         .map_err(|e| format!("Could not read {}: {e}", path.display()))?;
     let mut raw: RawProject =
         toml::from_str(&text).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
-    let mut action = RawAction::empty(RawKind::App);
-    action.program = Some(loose.program.clone());
+    let mut action = RawAction::empty(loose.kind);
+    match loose.kind {
+        RawKind::Open => action.path = Some(loose.program.clone()),
+        _ => action.program = Some(loose.program.clone()),
+    }
     action.when_leaving = Some(WhenLeaving::Keep);
     raw.actions.push(action);
     let index = ActionIndex(raw.actions.len() - 1);
@@ -191,12 +230,14 @@ pub fn add(store: &Store, project: &Project, loose: &Loose) -> Result<(), String
 pub fn adopt(store: &Store, project: &Project, adopt: &[Loose]) -> Result<(), String> {
     let mut actions = std::collections::BTreeMap::new();
     for (index, action) in project.actions.iter().enumerate() {
-        let ActionKind::App { program, .. } = &action.kind else {
-            continue;
+        let (kind, program) = match &action.kind {
+            ActionKind::App { program, .. } => (RawKind::App, program),
+            ActionKind::Open { path } => (RawKind::Open, path),
+            _ => continue,
         };
         if let Some(loose) = adopt
             .iter()
-            .find(|l| l.program.eq_ignore_ascii_case(program))
+            .find(|l| l.kind == kind && l.program.eq_ignore_ascii_case(program))
         {
             actions.insert(
                 ActionIndex(index),

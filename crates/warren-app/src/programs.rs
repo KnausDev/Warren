@@ -30,6 +30,7 @@ pub fn installed() -> Option<&'static [InstalledApp]> {
 /// it (by full path, or by file name for `charmap` or `notepad.exe`),
 /// else a cleaned-up file name.
 pub fn name_of(program: &str) -> String {
+    let store_app = warren_platform_windows::parse::store_app_id(program);
     let file = program
         .trim_end_matches(['/', '\\'])
         .rsplit(['/', '\\'])
@@ -57,9 +58,12 @@ pub fn name_of(program: &str) -> String {
                 .filter(|a| file_of(&a.program) == exe.to_ascii_lowercase())
                 .min_by_key(|a| !a.arguments.trim().is_empty())
         };
-        if let Some(app) = by_path.or_else(by_file) {
+        if let Some(app) = by_path.or_else(|| store_app.is_none().then(by_file).flatten()) {
             return app.name.clone();
         }
     }
-    crate::flyout::friendly_name(stem)
+    match store_app {
+        Some(id) => warren_platform_windows::parse::store_app_name(id),
+        None => crate::flyout::friendly_name(stem),
+    }
 }

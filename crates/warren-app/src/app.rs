@@ -1138,6 +1138,7 @@ fn demo(name: &str) -> Demo {
         also_here: if name == "demo" {
             vec![Loose {
                 name: "Spotify".to_owned(),
+                kind: warren_core::config::RawKind::App,
                 program: r"C:\Apps\Spotify\Spotify.exe".to_owned(),
                 window: 0,
                 process: warren_core::state::ProcessIdentity { pid: 0, started: 0 },
