@@ -460,6 +460,9 @@ impl App {
             WindowPage::Settings => self.settings_page(ui, inner),
             WindowPage::Add => match editor::templates(ui, inner) {
                 Some(editor::Picked::Template(draft)) => Some(WindowAction::NewProject(draft)),
+                Some(editor::Picked::FromDesktop) => {
+                    Some(WindowAction::NewProject(self.desktop_draft()))
+                }
                 Some(editor::Picked::Ai) => {
                     Some(WindowAction::Page(WindowPage::Ai(Box::default())))
                 }
