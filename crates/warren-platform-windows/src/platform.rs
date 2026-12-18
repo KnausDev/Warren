@@ -282,6 +282,20 @@ fn open_app(
     args: &[String],
     target: Option<GUID>,
 ) -> Result<Vec<Resource>, PlatformError> {
+    let exe = parse::exe_name(program);
+    // Already open where the project lives: use that window instead of a
+    // second copy. Only without arguments, which could ask for something
+    // the open window does not show (another folder, another tab).
+    if args.is_empty()
+        && let Some(window) = already_open(&exe, target)
+    {
+        win32::activate(window.handle);
+        return Ok(vec![Resource::Window {
+            process: window.process,
+            window: window.handle,
+            adopted: true,
+        }]);
+    }
     let program_path = run::expand_home(program);
     let before = handles(&win32::app_windows());
     let child = Command::new(&program_path)
@@ -292,7 +306,6 @@ fn open_app(
             source,
         })?;
     let child_process = win32::process_info(child.id()).map(|(identity, _)| identity);
-    let exe = parse::exe_name(program);
 
     let mut resources = Vec::new();
     if let Some(window) = wait_for_window(&before, child_process.map(|p| p.pid), Some(&exe), false)
@@ -325,6 +338,20 @@ fn open_app(
         return Err(PlatformError::NoWindow(program.to_owned()));
     }
     Ok(resources)
+}
+
+/// A window of `exe` on the project's desktop, or on the current desktop
+/// when the project has none. Windows pinned to every desktop don't count.
+fn already_open(exe: &str, target: Option<GUID>) -> Option<AppWindow> {
+    win32::app_windows().into_iter().find(|window| {
+        let hwnd = win32::hwnd(window.handle);
+        window.exe == exe
+            && !winvd::is_pinned_window(hwnd).unwrap_or(false)
+            && match target {
+                Some(id) => winvd::is_window_on_desktop(Desktop::from(id), hwnd).unwrap_or(false),
+                None => winvd::is_window_on_current_desktop(hwnd).unwrap_or(false),
+            }
+    })
 }
 
 /// Opens a URL in a new window of the default browser. Only the window is
