@@ -15,6 +15,8 @@ use crate::run;
 
 /// How long one check may take.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long containers must have been up before they count as started.
+const SETTLE: Duration = Duration::from_secs(5);
 /// How long a switch waits for new containers to come up.
 const START_WAIT: Duration = Duration::from_secs(90);
 
@@ -33,13 +35,18 @@ pub fn check(action: &Action) -> Option<Health> {
 }
 
 /// Waits after `docker compose up` until the containers run (and are
-/// healthy, where they have a health check). Fails when one exits or turns
+/// healthy, where they have a health check), and still run 5 s later. Fails when one exits or turns
 /// unhealthy, with the last lines of its log. Still starting after the
 /// wait is fine: the regular checks show it.
 pub fn wait_for_containers(host: &Host, dir: &str) -> Result<(), PlatformError> {
-    let deadline = Instant::now() + START_WAIT;
+    let started = Instant::now();
+    let deadline = started + START_WAIT;
     loop {
         match containers(host, dir) {
+            // A container that fails on start runs for a moment first.
+            Health::Up if started.elapsed() < SETTLE => {
+                thread::sleep(SETTLE.saturating_sub(started.elapsed()));
+            }
             Health::Up => return Ok(()),
             Health::Down(reason) => {
                 // Docker restarts some containers by itself; give them the
