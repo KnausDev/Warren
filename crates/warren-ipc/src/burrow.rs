@@ -10,7 +10,7 @@ use std::{env, fs, io};
 use serde::{Deserialize, Serialize};
 
 /// Where to get Burrow SSH.
-pub const STORE_URL: &str = "ms-windows-store://search/?query=Burrow%20SSH";
+pub const STORE_URL: &str = "ms-windows-store://pdp/?productid=9P9TM0FBQH6N";
 
 /// The package name Burrow is installed under.
 pub const PACKAGE: &str = "KnausDev.BurrowSSH";
