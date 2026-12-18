@@ -451,7 +451,7 @@ fn is_hex_color(s: &str) -> bool {
 }
 
 /// Up to two letters: first letters of the first two words, else the first two letters.
-fn initials_from(name: &str) -> String {
+pub fn initials_from(name: &str) -> String {
     let words: Vec<&str> = name.split_whitespace().collect();
     let initials: String = if words.len() >= 2 {
         words

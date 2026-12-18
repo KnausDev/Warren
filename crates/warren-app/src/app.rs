@@ -16,7 +16,7 @@ use eframe::egui::{
 };
 use warren_core::config::{new_id, parse_project};
 use warren_core::exec::{Outcome, Report, StepReport};
-use warren_core::model::{Project, ProjectId};
+use warren_core::model::{ActionIndex, Project, ProjectId};
 use warren_core::plan::Catalog;
 use warren_core::state::{ActionState, ProjectStatus, State};
 use warren_platform_windows::WindowsPlatform;
@@ -24,18 +24,19 @@ use warren_store::{Mode, Store};
 use windows::Win32::Foundation::HWND;
 
 use crate::editor::{self, Draft, Editor, EditorAction};
+use crate::flyout::{self, one_line};
 use crate::system::{self, Instance};
 use crate::theme;
 use crate::tray::{Light, Tray};
 
-const SIZE: Vec2 = Vec2::new(420.0, 560.0);
+const SIZE: Vec2 = Vec2::new(460.0, 600.0);
 const EDITOR_SIZE: Vec2 = Vec2::new(780.0, 620.0);
 /// Distance from the taskbar and the edge of the screen.
 const MARGIN: f32 = 12.0;
 const OUT_OF_SIGHT: Pos2 = Pos2::new(-20_000.0, -20_000.0);
 /// eframe shows the window once at the start; these frames undo that.
 const STARTING_FRAMES: u64 = 3;
-const HEADER: f32 = 64.0;
+const HEADER: f32 = 56.0;
 const FOOTER: f32 = 52.0;
 const ROW: f32 = 58.0;
 
@@ -71,6 +72,7 @@ enum Progress {
 /// A switch or stop that is running, or the last one that finished.
 struct Job {
     project: String,
+    target: ProjectId,
     mode: Mode,
     steps: Vec<StepReport>,
     /// `None` while running.
@@ -152,8 +154,13 @@ struct Snapshots {
     pending: Arc<AtomicBool>,
 }
 
-const SNAPSHOT_STEPS: [&str; 5] = [
+const SNAPSHOT_STEPS: [&str; 10] = [
     "list",
+    "demo",
+    "demo-away",
+    "demo-search",
+    "demo-switching",
+    "demo-problem",
     "add",
     "editor",
     "editor-advanced",
@@ -397,6 +404,15 @@ impl App {
                 .ok()
                 .and_then(|c| c.values().next())
                 .cloned();
+            if name.starts_with("demo") {
+                let demo = demo(name);
+                self.catalog = Ok(demo.catalog);
+                self.state = demo.state;
+                self.on_desktop_of = demo.on_desktop_of;
+                self.on_other_desktop = demo.on_other_desktop;
+                self.query = demo.query;
+                self.job = demo.job;
+            }
             let page = match (name, first) {
                 ("add", _) => Page::Add,
                 ("editor", Some(p)) => Page::Edit(Box::new(Editor::new(Draft::edit(&p), false))),
@@ -488,12 +504,14 @@ impl App {
             return;
         }
         let name = self.project_name(&project);
+        let project_id = project.clone();
         let (sender, inbox) = mpsc::channel();
         let store = self.store.clone();
         let ctx = self.requests.ctx.clone();
         thread::spawn(move || run_job(&store, &project, mode, &sender, &ctx));
         self.job = Some(Job {
             project: name,
+            target: project_id,
             mode,
             steps: Vec::new(),
             result: None,
@@ -554,13 +572,14 @@ impl App {
         let painter = ui.painter().clone();
         let (header, rest) = all.split_top_bottom_at_y(all.top() + HEADER);
         let (body, footer) = rest.split_top_bottom_at_y(all.bottom() - FOOTER);
+        painter.rect_filled(header, 0.0, Color32::from_black_alpha(36));
         painter.rect_filled(footer, 0.0, Color32::from_black_alpha(36));
         let line = Stroke::new(1.0, theme::white(26));
         painter.hline(all.x_range(), header.bottom(), line);
         painter.hline(all.x_range(), footer.top(), line);
 
         let mut action = self.header(ui, header);
-        let mut body = body.shrink(8.0);
+        let mut body = body.shrink2(Vec2::new(14.0, 10.0));
         if let Some(warning) = &self.warning {
             let (top, rest) = body.split_top_bottom_at_y(body.top() + 44.0);
             ui.painter().rect(
@@ -580,62 +599,25 @@ impl App {
                     );
                 },
             );
-            body = rest.with_min_y(rest.top() + 6.0);
+            body = rest.with_min_y(rest.top() + 8.0);
         }
-        let job_height = self.job.as_ref().map_or(0.0, job_height);
-        let (list, job_area) = body.split_top_bottom_at_y(body.bottom() - job_height);
-        if let Some(a) = self.list(ui, list) {
-            action = Some(a);
-        }
-        if let Some(job) = &self.job
-            && let Some(a) = job_card(ui, job_area, job)
-        {
+        if let Some(a) = self.body(ui, body) {
             action = Some(a);
         }
         footer_bar(ui, footer.shrink2(Vec2::new(10.0, 0.0))).or(action)
     }
 
+    /// The search field. Typing filters the projects; Enter switches to
+    /// the first one found.
     fn header(&mut self, ui: &mut Ui, area: Rect) -> Option<Action> {
-        let painter = ui.painter();
-        let middle = area.center().y;
-        painter.text(
-            Pos2::new(area.left() + 18.0, middle - 11.0),
-            Align2::LEFT_CENTER,
-            "Warren",
-            theme::bold(17.0),
-            theme::TEXT,
-        );
-        let current = match (&self.state.current, &self.on_desktop_of) {
-            (Some(current), Some(here)) if current != here => format!(
-                "On {}'s desktop, Warren is still in {}",
-                self.project_name(here),
-                self.project_name(current)
-            ),
-            (Some(current), None) if self.on_other_desktop => format!(
-                "On another desktop, last project {}",
-                self.project_name(current)
-            ),
-            (Some(current), _) => format!("You are in {}", self.project_name(current)),
-            (None, Some(here)) => format!("On {}'s desktop", self.project_name(here)),
-            (None, None) => "No project open".to_owned(),
-        };
-        painter.text(
-            Pos2::new(area.left() + 18.0, middle + 12.0),
-            Align2::LEFT_CENTER,
-            current,
-            theme::regular(12.5),
-            theme::QUIET,
-        );
-        let input = Rect::from_min_max(
-            Pos2::new(area.right() - 190.0, middle - 16.0),
-            Pos2::new(area.right() - 14.0, middle + 16.0),
-        );
+        let input = area.shrink2(Vec2::new(14.0, 11.0));
         let response = ui.put(
             input,
             TextEdit::singleline(&mut self.query)
                 .id(Id::unique("search projects"))
                 .font(theme::regular(14.0))
-                .hint_text(RichText::new("Search projects").color(theme::HINT))
+                .hint_text(RichText::new("Switch to…").color(theme::HINT))
+                .align(Align2::LEFT_CENTER)
                 .frame(theme::field_frame()),
         );
         if mem::take(&mut self.wants_focus) {
@@ -645,12 +627,13 @@ impl App {
         escape.then_some(Action::Hide)
     }
 
-    fn list(&mut self, ui: &mut Ui, area: Rect) -> Option<Action> {
+    /// The project the user is in, or the search results while typing.
+    fn body(&mut self, ui: &mut Ui, area: Rect) -> Option<Action> {
         let catalog = match &self.catalog {
             Ok(catalog) => catalog,
             Err(err) => {
                 let text = format!("Can't read the projects.\n\n{err}");
-                ui.scope_builder(UiBuilder::new().max_rect(area.shrink(10.0)), |ui| {
+                ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
                     ui.label(
                         RichText::new(text)
                             .font(theme::regular(13.0))
@@ -661,23 +644,143 @@ impl App {
             }
         };
         if catalog.is_empty() {
-            ui.scope_builder(UiBuilder::new().max_rect(area.shrink(10.0)), |ui| {
+            ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
                 ui.label(
-                    RichText::new(
-                        "No projects yet.\n\nPut one .toml file per project into the projects folder (button below).",
-                    )
-                    .font(theme::regular(13.0))
-                    .color(theme::QUIET),
+                    RichText::new("No projects yet. Add one below.")
+                        .font(theme::regular(13.0))
+                        .color(theme::QUIET),
                 );
             });
             return None;
         }
+        if let Some(job) = &self.job {
+            let view = flyout::JobView {
+                target: &job.target,
+                stopping: job.mode == Mode::Stop,
+                steps: &job.steps,
+                running: job.running(),
+                error: match &job.result {
+                    Some(Err(err)) => Some(err),
+                    _ => None,
+                },
+            };
+            let target = job.target.clone();
+            let mode = job.mode;
+            let mut picked = None;
+            ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
+                ScrollArea::vertical().id_salt("job").show(ui, |ui| {
+                    ui.set_width(area.width());
+                    picked = flyout::job(ui, catalog, &view);
+                });
+            });
+            return match picked? {
+                flyout::JobAction::TryAgain => Some(Action::Run(target, mode)),
+                flyout::JobAction::Edit => Some(Action::Edit(target)),
+                flyout::JobAction::Dismiss => Some(Action::Dismiss),
+            };
+        }
+        let busy = false;
         let query = self.query.trim().to_lowercase();
-        let found: Vec<&Project> = catalog
+        if !query.is_empty() {
+            let found: Vec<&Project> = catalog
+                .values()
+                .filter(|p| {
+                    p.name.to_lowercase().contains(&query) || p.id.as_str().contains(&query)
+                })
+                .collect();
+            return self.results(ui, area, &found, busy);
+        }
+
+        // The project in the card: the one whose desktop the user is on,
+        // else Warren's current one.
+        let focus = self
+            .on_desktop_of
+            .clone()
+            .or_else(|| self.state.current.clone())
+            .and_then(|id| catalog.get(&id));
+        let place = focus.map(|project| {
+            let on_its_desktop = self.on_desktop_of.as_ref() == Some(&project.id);
+            let current = self.state.current.as_ref() == Some(&project.id);
+            match (on_its_desktop, current) {
+                (true, true) => flyout::Where::Here,
+                (true, false) => flyout::Where::OnItsDesktop,
+                // Without knowing the desktop, trust Warren's record.
+                (false, _) if self.on_other_desktop => flyout::Where::Away,
+                (false, _) => flyout::Where::Here,
+            }
+        });
+        let mut others: Vec<&Project> = catalog
             .values()
-            .filter(|p| p.name.to_lowercase().contains(&query) || p.id.as_str().contains(&query))
+            .filter(|p| focus.is_none_or(|f| f.id != p.id))
             .collect();
-        let busy = self.job.as_ref().is_some_and(Job::running);
+        // Open projects first.
+        others.sort_by_key(|p| self.state.status(p) == ProjectStatus::Stopped);
+
+        let mut action = None;
+        ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
+            ScrollArea::vertical().id_salt("flyout").show(ui, |ui| {
+                ui.set_width(area.width());
+                if !others.is_empty() {
+                    ui.label(
+                        RichText::new(if focus.is_some() {
+                            "Other projects"
+                        } else {
+                            "Projects"
+                        })
+                        .font(theme::regular(12.5))
+                        .color(theme::QUIET),
+                    );
+                    ui.add_space(2.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                        for project in &others {
+                            let open = self.state.status(project) != ProjectStatus::Stopped;
+                            if flyout::chip(ui, project, open).clicked() && !busy {
+                                action = Some(Action::Run(project.id.clone(), Mode::Switch));
+                            }
+                        }
+                    });
+                    ui.add_space(14.0);
+                }
+                match (focus, place) {
+                    (Some(project), Some(place)) => {
+                        let picked = flyout::card(ui, project, &self.state, place, busy);
+                        action = match picked {
+                            Some(flyout::CardAction::Switch) => {
+                                Some(Action::Run(project.id.clone(), Mode::Switch))
+                            }
+                            Some(flyout::CardAction::Stop) => {
+                                Some(Action::Run(project.id.clone(), Mode::Stop))
+                            }
+                            Some(flyout::CardAction::Edit) => {
+                                Some(Action::Edit(project.id.clone()))
+                            }
+                            None => action.take(),
+                        };
+                    }
+                    _ => {
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new("No project open")
+                                .font(theme::bold(16.0))
+                                .color(theme::TEXT),
+                        );
+                        ui.label(
+                            RichText::new(
+                                "Pick a project above. Warren gives it its own desktop and opens everything it needs.",
+                            )
+                            .font(theme::regular(13.0))
+                            .color(theme::QUIET),
+                        );
+                    }
+                }
+            });
+        });
+        action
+    }
+
+    /// Projects that match the search, one row each.
+    fn results(&self, ui: &mut Ui, area: Rect, found: &[&Project], busy: bool) -> Option<Action> {
         let mut action = None;
         if !busy
             && ui.input(|i| i.key_pressed(Key::Enter))
@@ -686,7 +789,14 @@ impl App {
             action = Some(Action::Run(first.id.clone(), Mode::Switch));
         }
         ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
-            ScrollArea::vertical().id_salt("projects").show(ui, |ui| {
+            if found.is_empty() {
+                ui.label(
+                    RichText::new("No project matches.")
+                        .font(theme::regular(13.0))
+                        .color(theme::QUIET),
+                );
+            }
+            ScrollArea::vertical().id_salt("results").show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 for project in found {
                     let here = self.on_desktop_of.as_ref() == Some(&project.id)
@@ -703,6 +813,136 @@ impl App {
         });
         action
     }
+}
+
+struct Demo {
+    catalog: Catalog,
+    state: State,
+    on_desktop_of: Option<ProjectId>,
+    on_other_desktop: bool,
+    query: String,
+    job: Option<Job>,
+}
+
+/// Example projects and state for snapshots, the same on every PC.
+fn demo(name: &str) -> Demo {
+    let files = [
+        (
+            "my-app",
+            include_str!("../../../examples/projects/my-app.toml"),
+        ),
+        (
+            "communication",
+            include_str!("../../../examples/projects/communication.toml"),
+        ),
+        (
+            "gaming",
+            include_str!("../../../examples/projects/gaming.toml"),
+        ),
+        (
+            "accounting",
+            "name = \"Accounting 2026\"\ncolor = \"#4338ca\"\n[[actions]]\nkind = \"open\"\npath = \"~/Documents/Accounting\"\n",
+        ),
+    ];
+    let mut catalog = Catalog::new();
+    for (id, text) in files {
+        if let Ok(project) = parse_project(id, text) {
+            catalog.insert(project.id.clone(), project);
+        }
+    }
+    let id = |s: &str| ProjectId::new(s).ok();
+    let mut state = State::default();
+    let applied = || ActionState::Applied {
+        resources: Vec::new(),
+    };
+    if let Some(my_app) = id("my-app") {
+        let record = state.projects.entry(my_app.clone()).or_default();
+        record.desktop = Some("demo-1".to_owned());
+        record.actions.insert(ActionIndex(0), applied());
+        record.actions.insert(ActionIndex(1), applied());
+        record.actions.insert(
+            ActionIndex(2),
+            ActionState::Failed {
+                reason: "port 8000 on this PC is used by another program".to_owned(),
+            },
+        );
+        record
+            .actions
+            .insert(ActionIndex(3), ActionState::ClosedByUser);
+        state.current = Some(my_app);
+    }
+    if let Some(communication) = id("communication") {
+        let record = state.projects.entry(communication).or_default();
+        record.desktop = Some("demo-2".to_owned());
+        record.actions.insert(ActionIndex(0), applied());
+        record.actions.insert(ActionIndex(1), applied());
+    }
+    let away = name == "demo-away";
+    Demo {
+        catalog,
+        on_desktop_of: if away { None } else { state.current.clone() },
+        on_other_desktop: away,
+        state,
+        job: demo_job(name),
+        query: if name == "demo-search" {
+            "a".to_owned()
+        } else {
+            String::new()
+        },
+    }
+}
+
+/// A made-up switch from Gaming to My App, running or finished with a problem.
+fn demo_job(name: &str) -> Option<Job> {
+    use warren_core::plan::{Step, UndoReason};
+    let running = name == "demo-switching";
+    if !running && name != "demo-problem" {
+        return None;
+    }
+    let target = ProjectId::new("my-app").ok()?;
+    let gaming = ProjectId::new("gaming").ok()?;
+    let done = |step| StepReport {
+        step,
+        outcome: Outcome::Done,
+    };
+    let apply = |action| Step::Apply {
+        project: target.clone(),
+        action: ActionIndex(action),
+    };
+    let mut steps = vec![
+        done(Step::Undo {
+            project: gaming,
+            action: ActionIndex(2),
+            reason: UndoReason::Leaving,
+        }),
+        done(Step::EnsureDesktop {
+            project: target.clone(),
+        }),
+        done(Step::GoToDesktop {
+            project: target.clone(),
+        }),
+        done(apply(0)),
+        done(apply(1)),
+    ];
+    if !running {
+        steps.push(StepReport {
+            step: apply(2),
+            outcome: Outcome::Blocked(
+                "Port 8000 on this PC is used by node.exe (PID 4120), which Warren did not start."
+                    .to_owned(),
+            ),
+        });
+        steps.push(done(apply(3)));
+    }
+    let (_sender, inbox) = mpsc::channel();
+    Some(Job {
+        project: "My App".to_owned(),
+        target,
+        mode: Mode::Switch,
+        steps,
+        result: (!running).then_some(Ok(())),
+        inbox,
+    })
 }
 
 fn run_job(
@@ -869,19 +1109,6 @@ fn row(
     action
 }
 
-/// One line of text, cut to `width` with "…" at the end.
-fn one_line(
-    ui: &Ui,
-    text: &str,
-    font: egui::FontId,
-    color: Color32,
-    width: f32,
-) -> std::sync::Arc<egui::Galley> {
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
-    ui.fonts_mut(|fonts| fonts.layout_job(job))
-}
-
 fn status_words(project: &Project, state: &State, status: ProjectStatus) -> (Color32, String) {
     match status {
         ProjectStatus::Here => (theme::GREEN, "You are here".to_owned()),
@@ -904,84 +1131,6 @@ fn status_words(project: &Project, state: &State, status: ProjectStatus) -> (Col
             )
         }
     }
-}
-
-fn job_height(job: &Job) -> f32 {
-    let lines = if job.running() {
-        job.steps.len().min(6) + 1
-    } else {
-        job.problems().len().min(5) + 1
-    };
-    40.0 + lines as f32 * 20.0 + if job.running() { 0.0 } else { 36.0 }
-}
-
-/// What the running switch is doing, or what went wrong in the last one.
-fn job_card(ui: &mut Ui, area: Rect, job: &Job) -> Option<Action> {
-    let card = area.shrink2(Vec2::new(2.0, 4.0));
-    ui.painter().rect(
-        card,
-        6.0,
-        theme::white(14),
-        Stroke::new(1.0, theme::white(24)),
-        StrokeKind::Inside,
-    );
-    let mut action = None;
-    ui.scope_builder(
-        UiBuilder::new().max_rect(card.shrink2(Vec2::new(14.0, 10.0))),
-        |ui| {
-            ui.spacing_mut().item_spacing.y = 3.0;
-            let verb = match job.mode {
-                Mode::Switch => "Opening",
-                Mode::Stop => "Stopping",
-            };
-            if job.running() {
-                ui.horizontal(|ui| {
-                    ui.add(egui::Spinner::new().size(14.0).color(theme::ACCENT));
-                    ui.label(
-                        RichText::new(format!("{verb} {}", job.project)).font(theme::bold(13.5)),
-                    );
-                });
-                let skip = job.steps.len().saturating_sub(6);
-                for step in &job.steps[skip..] {
-                    let (color, mark) = match &step.outcome {
-                        Outcome::Done => (theme::GREEN, "✓"),
-                        Outcome::Skipped(_) => (theme::GRAY, "–"),
-                        Outcome::Blocked(_) => (theme::YELLOW, "!"),
-                        Outcome::Failed(_) => (theme::RED, "✕"),
-                    };
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(mark).color(color).font(theme::bold(13.0)));
-                        ui.label(
-                            RichText::new(step.step.to_string())
-                                .font(theme::regular(12.5))
-                                .color(theme::QUIET),
-                        );
-                    });
-                }
-            } else {
-                ui.label(
-                    RichText::new(format!("{} {} needs your attention", verb, job.project))
-                        .font(theme::bold(13.5))
-                        .color(theme::YELLOW),
-                );
-                for problem in job.problems().iter().take(5) {
-                    ui.label(
-                        RichText::new(problem)
-                            .font(theme::regular(12.5))
-                            .color(theme::QUIET),
-                    );
-                }
-                ui.add_space(6.0);
-                if ui
-                    .button(RichText::new("OK").font(theme::regular(13.0)))
-                    .clicked()
-                {
-                    action = Some(Action::Dismiss);
-                }
-            }
-        },
-    );
-    action
 }
 
 fn footer_bar(ui: &mut Ui, area: Rect) -> Option<Action> {
