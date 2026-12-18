@@ -29,14 +29,15 @@ virtual desktop and runs its actions in order. Leaving undoes what
 | `tunnel` | `tunnel` (a Burrow SSH tunnel name, see `list_burrow_tunnels`) | `keep`, `stop` |
 | `compose` | `dir` (Docker Compose folder) | `keep`, `stop`, `remove` |
 | `command` | `run` (shell command that finishes) | `keep`, `stop` |
+| `service` | `run` (command that keeps running, e.g. a dev server), `dir` (folder to run it in) | `keep`, `stop` |
 
 Every action also takes:
 
 - `when_leaving`: default `keep`.
 - `ports`: ports that must be free first. Warren stops the project that holds them.
 - `shutdown`: `graceful` (default) or `force` (end the app after 5 s if Warren started it).
-- `start_command`, `stop_command`: replace the default command (`compose`: `docker compose up -d` / `stop` / `down`; `command`: `stop_command` runs on leaving with `stop`).
-- `on`: only `compose` and `command`. An SSH host alias from `~/.ssh/config` (see `list_ssh_hosts`); the command runs there.
+- `start_command`, `stop_command`: replace the default command (`compose`: `docker compose up -d` / `stop` / `down`; `command`: `stop_command` runs on leaving with `stop`). A `service` needs no stop command: `stop` ends it and everything it started.
+- `on`: only `compose`, `command` and `service`. An SSH host alias from `~/.ssh/config` (see `list_ssh_hosts`); the command runs there.
 
 `program` is a program on PATH (for example `code`, `wt` for Windows
 Terminal, `explorer`) or a full path to an `.exe`. Don't guess: `list_programs`

@@ -125,12 +125,19 @@ pub enum ActionKind {
     Compose { dir: String },
     /// A command that runs to completion.
     Command { run: String },
+    /// A command that keeps running while the project is open, such as a
+    /// dev server or a queue worker. Stopping it ends it and everything it
+    /// started.
+    Service { run: String, dir: Option<String> },
 }
 
 impl ActionKind {
     /// Whether this kind of action can run on another computer.
     pub fn supports_remote_host(&self) -> bool {
-        matches!(self, Self::Compose { .. } | Self::Command { .. })
+        matches!(
+            self,
+            Self::Compose { .. } | Self::Command { .. } | Self::Service { .. }
+        )
     }
 
     /// The choices that make sense for this kind when the user leaves the project.
@@ -141,7 +148,7 @@ impl ActionKind {
             | Self::Website { .. }
             | Self::SteamGame { .. }
             | Self::Open { .. } => &[Keep, Close],
-            Self::Tunnel { .. } | Self::Command { .. } => &[Keep, Stop],
+            Self::Tunnel { .. } | Self::Command { .. } | Self::Service { .. } => &[Keep, Stop],
             Self::Compose { .. } => &[Keep, Stop, Remove],
         }
     }
@@ -156,6 +163,7 @@ impl ActionKind {
             Self::Tunnel { name } => format!("tunnel {name}"),
             Self::Compose { dir } => format!("compose {dir}"),
             Self::Command { run } => format!("command `{run}`"),
+            Self::Service { run, .. } => format!("service `{run}`"),
         }
     }
 }

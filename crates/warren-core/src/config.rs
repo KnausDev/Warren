@@ -115,10 +115,11 @@ pub enum RawKind {
     Tunnel,
     Compose,
     Command,
+    Service,
 }
 
 impl RawKind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::App,
         Self::Website,
         Self::SteamGame,
@@ -126,6 +127,7 @@ impl RawKind {
         Self::Tunnel,
         Self::Compose,
         Self::Command,
+        Self::Service,
     ];
 
     pub fn name(self) -> &'static str {
@@ -137,6 +139,7 @@ impl RawKind {
             Self::Tunnel => "tunnel",
             Self::Compose => "compose",
             Self::Command => "command",
+            Self::Service => "service",
         }
     }
 }
@@ -230,6 +233,11 @@ impl RawAction {
             ActionKind::Command { run } => Self {
                 run: Some(run.clone()),
                 ..Self::empty(RawKind::Command)
+            },
+            ActionKind::Service { run, dir } => Self {
+                run: Some(run.clone()),
+                dir: dir.clone(),
+                ..Self::empty(RawKind::Service)
             },
         };
         raw.on = match &action.host {
@@ -392,6 +400,7 @@ impl RawAction {
             RawKind::Tunnel => &["tunnel"],
             RawKind::Compose => &["dir"],
             RawKind::Command => &["run"],
+            RawKind::Service => &["run", "dir"],
         };
         // A field that belongs to another kind is a mistake, not something to ignore.
         if let Some(field) = self.present_fields().find(|f| !allowed.contains(f)) {
@@ -431,6 +440,10 @@ impl RawAction {
             },
             RawKind::Command => ActionKind::Command {
                 run: self.run.ok_or_else(|| missing("run"))?,
+            },
+            RawKind::Service => ActionKind::Service {
+                run: self.run.ok_or_else(|| missing("run"))?,
+                dir: self.dir.filter(|dir| !dir.trim().is_empty()),
             },
         };
 
@@ -511,6 +524,34 @@ mod tests {
             Err(ConfigError::Action { problem, .. }) => problem,
             other => panic!("expected an action problem, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn services_are_read_and_round_trip() {
+        let project = parse_project(
+            "p",
+            "name = \"P\"\n[[actions]]\nkind = \"service\"\nrun = \"npm run dev\"\n\
+             dir = \"~/src/p\"\non = \"devbox\"\nwhen_leaving = \"stop\"\n",
+        )
+        .expect("valid project");
+        assert_eq!(
+            project.actions[0].kind,
+            ActionKind::Service {
+                run: "npm run dev".into(),
+                dir: Some("~/src/p".into()),
+            }
+        );
+        assert_eq!(project.actions[0].when_leaving, WhenLeaving::Stop);
+        let again = RawProject::from_project(&project)
+            .to_toml()
+            .map(|text| parse_project("p", &text));
+        assert!(matches!(again, Ok(Ok(p)) if p == project));
+        assert!(matches!(
+            problem(
+                "name = \"P\"\n[[actions]]\nkind = \"service\"\nrun = \"x\"\nwhen_leaving = \"close\"\n"
+            ),
+            ActionProblem::WhenLeavingNotAllowed { .. }
+        ));
     }
 
     #[test]

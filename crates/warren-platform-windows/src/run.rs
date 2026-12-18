@@ -139,8 +139,9 @@ fn join(handle: thread::JoinHandle<String>) -> String {
 /// `~\x` or `~/x` to the user's profile folder.
 pub fn expand_home(path: &str) -> String {
     let rest = path.strip_prefix("~\\").or_else(|| path.strip_prefix("~/"));
-    match (rest, std::env::var("USERPROFILE")) {
-        (Some(rest), Ok(home)) => format!("{home}\\{rest}"),
+    match (path, rest, std::env::var("USERPROFILE")) {
+        ("~", _, Ok(home)) => home,
+        (_, Some(rest), Ok(home)) => format!("{home}\\{}", rest.replace('/', "\\")),
         _ => path.to_owned(),
     }
 }

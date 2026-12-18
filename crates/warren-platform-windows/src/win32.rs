@@ -248,6 +248,92 @@ pub fn terminate(identity: &ProcessIdentity) -> bool {
     unsafe { TerminateProcess(process.0, 1).is_ok() }
 }
 
+/// Ends a process and every process it started, newest first. Only
+/// processes started after `root` count as its children, so a reused PID
+/// is left alone.
+pub fn terminate_tree(root: &ProcessIdentity) {
+    if !process_alive(root) {
+        return;
+    }
+    let parents = parent_pids();
+    let mut tree = vec![*root];
+    let mut index = 0;
+    while let Some(parent) = tree.get(index).copied() {
+        index += 1;
+        for (&pid, &ppid) in &parents {
+            if ppid != parent.pid || tree.iter().any(|p| p.pid == pid) {
+                continue;
+            }
+            if let Some((child, _)) = process_info(pid).filter(|(c, _)| c.started >= root.started) {
+                tree.push(child);
+            }
+        }
+    }
+    for process in tree.iter().rev() {
+        terminate(process);
+    }
+}
+
+/// Every running process's parent PID, by PID.
+fn parent_pids() -> BTreeMap<u32, u32> {
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    let mut parents = BTreeMap::new();
+    // SAFETY: as in `running_programs`.
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return parents;
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut ok = Process32FirstW(snapshot, &mut entry).is_ok();
+        while ok {
+            parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+            ok = Process32NextW(snapshot, &mut entry).is_ok();
+        }
+        let _ = CloseHandle(snapshot);
+    }
+    parents
+}
+
+/// A Windows job object: a group of processes that end together.
+pub struct Job(HANDLE);
+
+// SAFETY: a job handle is a kernel object handle, usable from any thread.
+unsafe impl Send for Job {}
+
+impl Job {
+    /// Puts the process behind `process` (a handle with at least
+    /// PROCESS_SET_QUOTA and PROCESS_TERMINATE access) into a new job. Its
+    /// children join the job when they start.
+    pub fn around(process: HANDLE) -> Option<Self> {
+        use windows::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
+        // SAFETY: an unnamed job with default security; closed on drop.
+        let job = Self(unsafe { CreateJobObjectW(None, PCWSTR::null()) }.ok()?);
+        // SAFETY: both handles are valid for the call.
+        unsafe { AssignProcessToJobObject(job.0, process) }.ok()?;
+        Some(job)
+    }
+
+    /// Ends every process in the job.
+    pub fn terminate(&self) -> bool {
+        use windows::Win32::System::JobObjects::TerminateJobObject;
+        // SAFETY: the handle is ours and open.
+        unsafe { TerminateJobObject(self.0, 1) }.is_ok()
+    }
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        // SAFETY: the handle is ours; closing it does not end the processes.
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
 /// Brings a window to the front, restoring it if minimized.
 pub fn activate(handle: u64) {
     let h = hwnd(handle);

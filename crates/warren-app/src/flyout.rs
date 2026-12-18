@@ -401,6 +401,13 @@ pub fn describe(step: &ProjectAction) -> (String, String) {
         ActionKind::Tunnel { name } => ("SSH tunnel".to_owned(), name.clone()),
         ActionKind::Compose { dir } => (format!("Docker containers{on}"), dir.clone()),
         ActionKind::Command { run } => (format!("Command{on}"), run.clone()),
+        ActionKind::Service { run, dir } => (
+            run.clone(),
+            match dir {
+                Some(dir) => format!("Service{on} · {dir}"),
+                None => format!("Service{on}"),
+            },
+        ),
     }
 }
 
