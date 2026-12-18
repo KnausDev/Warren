@@ -25,3 +25,41 @@ pub fn load(ctx: &egui::Context) {
 pub fn installed() -> Option<&'static [InstalledApp]> {
     APPS.get().map(Vec::as_slice)
 }
+
+/// What people call a program: its Start menu name when a shortcut starts
+/// it (by full path, or by file name for `charmap` or `notepad.exe`),
+/// else a cleaned-up file name.
+pub fn name_of(program: &str) -> String {
+    let file = program
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(program);
+    let stem = file
+        .strip_suffix(".exe")
+        .or_else(|| file.strip_suffix(".EXE"))
+        .unwrap_or(file);
+    let exe = format!("{stem}.exe");
+    if let Some(apps) = installed() {
+        let file_of = |path: &str| {
+            path.rsplit(['/', '\\'])
+                .next()
+                .unwrap_or(path)
+                .to_ascii_lowercase()
+        };
+        // A shortcut with arguments (a web app in a browser, say) is not
+        // the program itself.
+        let by_path = apps
+            .iter()
+            .find(|a| a.program.eq_ignore_ascii_case(program));
+        let by_file = || {
+            apps.iter()
+                .filter(|a| file_of(&a.program) == exe.to_ascii_lowercase())
+                .min_by_key(|a| !a.arguments.trim().is_empty())
+        };
+        if let Some(app) = by_path.or_else(by_file) {
+            return app.name.clone();
+        }
+    }
+    crate::flyout::friendly_name(stem)
+}

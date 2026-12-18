@@ -185,11 +185,7 @@ impl DraftAction {
                 .to_owned()
         };
         match self.kind {
-            RawKind::App => {
-                let file = last(main);
-                let stem = file.strip_suffix(".exe").unwrap_or(&file);
-                crate::flyout::friendly_name(stem)
-            }
+            RawKind::App => crate::programs::name_of(main),
             RawKind::Website => main
                 .split("://")
                 .nth(1)
