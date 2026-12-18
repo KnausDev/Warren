@@ -51,6 +51,8 @@ pub enum Request {
     Run(ProjectId, Mode),
     /// A project file changed outside the app, e.g. an AI assistant wrote it.
     ProjectsChanged,
+    /// The global hotkey could not be set up.
+    HotkeyProblem(String),
     Quit,
 }
 
@@ -133,6 +135,8 @@ struct App {
     page: Page,
     /// Something running that works against Warren, like a tiling window manager.
     warning: Option<String>,
+    /// Why the global hotkey does not work, shown with the other warnings.
+    hotkey_problem: Option<String>,
     /// Where the flyout was asked to open; `None` means next to the tray.
     around: Option<(i32, i32)>,
     /// The project whose desktop the user is on, and when that was checked.
@@ -252,6 +256,7 @@ impl App {
             job: None,
             page: Page::List,
             warning: None,
+            hotkey_problem: None,
             around: None,
             on_desktop_of: None,
             on_other_desktop: false,
@@ -277,6 +282,7 @@ impl App {
         app.reload();
         if app.snapshots.is_none() {
             watch_projects(app.store.projects_dir.clone(), app.requests.clone());
+            crate::hotkey::listen(&app.store.settings_file(), app.requests.clone());
         }
         Ok(app)
     }
@@ -297,7 +303,9 @@ impl App {
 
     fn show(&mut self, ctx: &egui::Context, around: Option<(i32, i32)>) {
         self.reload();
-        self.warning = WindowsPlatform::new().conflicts();
+        self.warning = WindowsPlatform::new()
+            .conflicts()
+            .or_else(|| self.hotkey_problem.clone());
         self.check_desktop();
         self.around = around;
         self.place(ctx);
@@ -546,6 +554,7 @@ impl App {
             Request::ToggleAtPointer => self.show(ctx, system::pointer()),
             Request::Run(project, mode) => self.start(project, mode),
             Request::ProjectsChanged => self.reload(),
+            Request::HotkeyProblem(problem) => self.hotkey_problem = Some(problem),
             Request::Quit => {
                 self.quitting = true;
                 ctx.send_viewport_cmd(ViewportCommand::Close);

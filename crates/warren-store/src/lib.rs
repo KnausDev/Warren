@@ -9,7 +9,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 mod favorites;
+mod settings;
 pub use favorites::{FavoriteApp, Favorites};
+pub use settings::{DEFAULT_HOTKEY, Hotkey, Key, Settings};
 
 use warren_core::config::{ConfigError, RawProject, parse_project};
 use warren_core::exec::{self, Platform, Report, StepReport};
@@ -286,6 +288,14 @@ impl Store {
             .parent()
             .unwrap_or(&self.projects_dir)
             .join("favorites.toml")
+    }
+
+    /// App settings, next to the projects folder.
+    pub fn settings_file(&self) -> PathBuf {
+        self.projects_dir
+            .parent()
+            .unwrap_or(&self.projects_dir)
+            .join("settings.toml")
     }
 
     /// Path of a project's config file.
