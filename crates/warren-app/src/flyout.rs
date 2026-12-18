@@ -345,7 +345,13 @@ pub fn describe(step: &ProjectAction) -> (String, String) {
             } else {
                 args.join(" ")
             };
-            (friendly_name(&name), detail)
+            // The Start menu name, when the program is one of those.
+            let known = crate::programs::installed().and_then(|apps| {
+                apps.iter()
+                    .find(|a| a.program.eq_ignore_ascii_case(program))
+                    .map(|a| a.name.clone())
+            });
+            (known.unwrap_or_else(|| friendly_name(&name)), detail)
         }
         ActionKind::Website { url } => {
             let host = url
