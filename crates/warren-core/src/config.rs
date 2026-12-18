@@ -32,8 +32,10 @@ use crate::model::{
 /// Errors in a project config file.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
+    /// Not a `#[source]`: the message already says it all, and error
+    /// chains would print it twice.
     #[error("cannot read project config: {0}")]
-    Parse(#[from] toml::de::Error),
+    Parse(toml::de::Error),
     #[error(transparent)]
     InvalidId(#[from] InvalidId),
     #[error("project name must not be empty")]
@@ -45,6 +47,12 @@ pub enum ConfigError {
         index: ActionIndex,
         problem: ActionProblem,
     },
+}
+
+impl From<toml::de::Error> for ConfigError {
+    fn from(error: toml::de::Error) -> Self {
+        Self::Parse(error)
+    }
 }
 
 /// What is wrong with one action.
