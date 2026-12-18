@@ -888,9 +888,7 @@ impl App {
         let painter = ui.painter().clone();
         let (header, rest) = all.split_top_bottom_at_y(all.top() + HEADER);
         let (body, footer) = rest.split_top_bottom_at_y(all.bottom() - FOOTER);
-        painter.rect_filled(header, 0.0, Color32::from_black_alpha(36));
-        painter.rect_filled(footer, 0.0, Color32::from_black_alpha(36));
-        let line = Stroke::new(1.0, theme::white(26));
+        let line = Stroke::new(1.0, theme::white(14));
         painter.hline(all.x_range(), header.bottom(), line);
         painter.hline(all.x_range(), footer.top(), line);
 
@@ -1581,6 +1579,9 @@ fn paint_background(ui: &Ui) {
     // the contrast the user gets.
     let alpha = if std::env::var_os("WARREN_SNAPSHOTS").is_some() {
         255
+    } else if theme::has_mica() {
+        // Mica is already a blurred, dark tint.
+        24
     } else {
         120
     };

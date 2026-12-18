@@ -35,6 +35,8 @@ pub struct MainWindow {
     settings: Option<SettingsForm>,
     /// The AI page was opened from Add project, not from Settings.
     ai_from_add: bool,
+    /// The window Mica was put behind, as a number.
+    mica_on: Option<isize>,
 }
 
 #[derive(Default)]
@@ -158,7 +160,20 @@ impl App {
         if let Some(logo) = theme::logo() {
             builder = builder.with_icon(logo);
         }
+        let mica = theme::has_mica();
+        if mica {
+            builder = builder.with_transparent(true);
+        }
+        let flyout = self.window;
         ctx.show_viewport_immediate(id, builder, |ctx, _class| {
+            if mica
+                && let Some(flyout) = flyout
+                && let Some(window) = theme::other_window(flyout)
+                && self.main.mica_on != Some(window.0 as isize)
+            {
+                theme::mica(window);
+                self.main.mica_on = Some(window.0 as isize);
+            }
             if std::mem::take(&mut self.main.raise) {
                 ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd(ViewportCommand::Focus);
@@ -169,17 +184,39 @@ impl App {
             }
             let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
             let mut action = None;
+            let fill = if mica {
+                Color32::TRANSPARENT
+            } else {
+                BACKGROUND
+            };
             CentralPanel::default()
-                .frame(Frame::NONE.fill(BACKGROUND))
+                .frame(Frame::NONE.fill(fill))
                 .show(ctx, |ui| {
                     let all = ui.max_rect();
                     let (side, content) = all.split_left_right_at_x(all.left() + SIDEBAR);
-                    ui.painter().rect_filled(side, 0.0, SIDEBAR_BACKGROUND);
-                    ui.painter().vline(
-                        side.right(),
-                        side.y_range(),
-                        Stroke::new(1.0, theme::white(20)),
-                    );
+                    if mica {
+                        // Like Windows 11 apps: the sidebar on Mica, the page
+                        // on a lighter layer with a round corner.
+                        ui.painter().rect(
+                            content
+                                .with_max_x(content.right() + 12.0)
+                                .with_max_y(content.bottom() + 12.0),
+                            egui::CornerRadius {
+                                nw: 8,
+                                ..Default::default()
+                            },
+                            theme::white(6),
+                            Stroke::new(1.0, theme::white(12)),
+                            egui::StrokeKind::Inside,
+                        );
+                    } else {
+                        ui.painter().rect_filled(side, 0.0, SIDEBAR_BACKGROUND);
+                        ui.painter().vline(
+                            side.right(),
+                            side.y_range(),
+                            Stroke::new(1.0, theme::white(20)),
+                        );
+                    }
                     if let Some(a) = self.sidebar(ui, side.shrink2(Vec2::new(10.0, 14.0))) {
                         action = Some(a);
                     }
@@ -566,7 +603,7 @@ impl App {
             && self.main.selected.as_ref() == Some(&project.id);
         let painter = ui.painter();
         if selected {
-            painter.rect_filled(row, 6.0, theme::white(20));
+            painter.rect_filled(row, 4.0, theme::white(15));
             painter.rect_filled(
                 Rect::from_min_size(
                     row.left_center() - Vec2::new(0.0, 9.0),
@@ -576,7 +613,7 @@ impl App {
                 theme::ACCENT,
             );
         } else if response.hovered() {
-            painter.rect_filled(row, 6.0, theme::white(10));
+            painter.rect_filled(row, 4.0, theme::white(9));
         }
         let badge =
             Rect::from_center_size(row.left_center() + Vec2::new(22.0, 0.0), Vec2::splat(28.0));

@@ -134,9 +134,9 @@ pub fn card(
     let (list, _) = ui.allocate_exact_size(Vec2::new(width, rows * ACTION_ROW), Sense::hover());
     painter.rect(
         list,
-        6.0,
-        Color32::TRANSPARENT,
-        Stroke::new(1.0, theme::white(22)),
+        8.0,
+        theme::white(6),
+        Stroke::new(1.0, theme::white(12)),
         StrokeKind::Inside,
     );
     if project.actions.is_empty() {
@@ -153,17 +153,21 @@ pub fn card(
             list.left_top() + Vec2::new(0.0, index.0 as f32 * ACTION_ROW),
             Vec2::new(width, ACTION_ROW),
         );
-        if index.0 % 2 == 0 {
-            painter.rect_filled(row.shrink(1.0), 5.0, theme::white(8));
-        }
         if index.0 > 0 {
-            painter.hline(row.x_range(), row.top(), Stroke::new(1.0, theme::white(14)));
+            painter.hline(
+                row.x_range().shrink(12.0),
+                row.top(),
+                Stroke::new(1.0, theme::white(10)),
+            );
         }
         let now = record.and_then(|r| r.actions.get(&index));
         if action_row(ui, row, step, now, health.of(&project.id, index), busy) {
             action = Some(CardAction::Switch);
         }
     }
+    // A button put into a row moves the cursor back up to that row; what
+    // comes next goes below the whole list.
+    ui.advance_cursor_after_rect(list);
     action
 }
 
@@ -253,6 +257,7 @@ pub fn also_here(ui: &mut Ui, loose: &[Loose], busy: bool) -> Option<Loose> {
             {
                 picked = Some(item.clone());
             }
+            ui.advance_cursor_after_rect(row);
         }
     }
     picked
@@ -650,6 +655,7 @@ pub fn job(ui: &mut Ui, catalog: &Catalog, job: &JobView<'_>) -> Option<JobActio
             spinner,
             egui::Spinner::new().size(16.0).color(theme::ACCENT),
         );
+        ui.advance_cursor_after_rect(head);
     }
     ui.add_space(14.0);
 
