@@ -13,8 +13,8 @@ use std::path::PathBuf;
 use std::{env, fs};
 
 use serde_json::{Value, json};
-use warren_core::config::{RawProject, new_id};
-use warren_core::model::ProjectId;
+use warren_core::config::{RawProject, new_id, parse_project};
+use warren_core::model::{Project, ProjectId};
 use warren_ipc::burrow::Burrow;
 use warren_store::Store;
 
@@ -209,18 +209,47 @@ fn call(store: &Store, params: &Value) -> Value {
 
 type Outcome = Result<Value, String>;
 
+/// Every project file, each read on its own: one broken file shows up as
+/// a problem to fix instead of hiding every project from the assistant.
 fn list_projects(store: &Store) -> Outcome {
-    let catalog = store.catalog().map_err(|e| chain(&e))?;
     let state = store.state().unwrap_or_default();
-    let projects: Vec<Value> = catalog
-        .values()
-        .map(|project| {
-            let open = state.project(&project.id).is_some_and(|p| p.is_open());
-            let actions: Vec<String> = project.actions.iter().map(|a| a.kind.label()).collect();
-            json!({ "id": project.id, "name": project.name, "open": open, "actions": actions })
+    let projects: Vec<Value> = project_files(store)
+        .into_iter()
+        .map(|(id, read)| match read {
+            Ok(project) => {
+                let open = state.project(&project.id).is_some_and(|p| p.is_open());
+                let actions: Vec<String> = project.actions.iter().map(|a| a.kind.label()).collect();
+                json!({ "id": project.id, "name": project.name, "open": open, "actions": actions })
+            }
+            Err(problem) => json!({
+                "id": id,
+                "problem": problem,
+                "fix": "get_project shows the file; save_project with this id replaces it",
+            }),
         })
         .collect();
     Ok(json!({ "projects": projects, "folder": store.projects_dir }))
+}
+
+/// `(id, project or what is wrong with its file)` for every `*.toml`.
+fn project_files(store: &Store) -> Vec<(String, Result<Project, String>)> {
+    let Ok(entries) = fs::read_dir(&store.projects_dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<(String, Result<Project, String>)> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "toml"))
+        .filter_map(|path| {
+            let id = path.file_stem()?.to_str()?.to_owned();
+            let read = fs::read_to_string(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|text| parse_project(&id, &text).map_err(|e| chain(&e)));
+            Some((id, read))
+        })
+        .collect();
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    files
 }
 
 fn get_project(store: &Store, args: &Value) -> Outcome {
@@ -239,14 +268,18 @@ fn save_project(store: &Store, args: &Value) -> Outcome {
     let project = args.get("project").cloned().ok_or("`project` is missing")?;
     let raw: RawProject =
         serde_json::from_value(project).map_err(|e| format!("the project is not valid: {e}"))?;
-    let catalog = store.catalog().map_err(|e| chain(&e))?;
+    let files = project_files(store);
     let id = match args.get("id").and_then(Value::as_str) {
         Some(id) => ProjectId::new(id).map_err(|e| e.to_string())?,
         None => new_id(&raw.name, |candidate| {
-            ProjectId::new(candidate).is_ok_and(|id| catalog.contains_key(&id))
+            files.iter().any(|(id, _)| id == candidate)
         }),
     };
-    let replaced = catalog.get(&id);
+    let existed = files.iter().any(|(file, _)| file == id.as_str());
+    let replaced = files
+        .iter()
+        .find(|(file, _)| file == id.as_str())
+        .and_then(|(_, read)| read.as_ref().ok());
     let open = store
         .state()
         .unwrap_or_default()
@@ -265,7 +298,7 @@ fn save_project(store: &Store, args: &Value) -> Outcome {
     Ok(json!({
         "id": saved.id,
         "name": saved.name,
-        "created": replaced.is_none(),
+        "created": !existed,
         "file": store.project_file(&id),
     }))
 }
