@@ -64,9 +64,16 @@ url = "https://my-app.example.dev"
 when_leaving = "close"
 ```
 
+## Running projects
+
+`workspace_status` shows what is open. `switch_project` and `stop_project`
+ask the running Warren app (it starts if needed), wait until it is done, and
+return the project's state. Warren's window shows each step to the user.
+
 ## Rules for assistants
 
 - Ask the user before replacing or deleting a project they made.
 - Use `list_ssh_hosts` and `list_burrow_tunnels` instead of guessing names.
+- Switch or stop only when the user asks. Stopping closes the project's apps.
 - A project that is open can only be saved if its actions keep the same kinds
   and hosts in the same order. Otherwise ask the user to stop it first.

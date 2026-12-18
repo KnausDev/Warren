@@ -122,6 +122,8 @@ impl AiPage {
                     .wrap(),
             );
         });
+        // The scope moved the cursor only past its text; the card is taller.
+        ui.advance_cursor_after_rect(rect);
     }
 
     fn start(&mut self, index: usize, assistant: Assistant, exe: PathBuf) {

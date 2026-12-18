@@ -19,6 +19,8 @@ use warren_ipc::burrow::Burrow;
 use warren_store::Store;
 
 pub mod connect;
+#[cfg(windows)]
+mod live;
 
 /// The MCP version this server was written against.
 const PROTOCOL: &str = "2025-06-18";
@@ -27,7 +29,8 @@ const KNOWN_PROTOCOLS: [&str; 3] = ["2024-11-05", "2025-03-26", PROTOCOL];
 const REFERENCE: &str = include_str!("reference.md");
 const INSTRUCTIONS: &str = "Warren opens a project's apps, websites, containers and tunnels on \
 its own Windows virtual desktop. Read config_reference before writing a project. Ask the user \
-before replacing or deleting a project they made.";
+before replacing or deleting a project they made. Switch or stop projects only when the user \
+asks; switching moves them to another desktop.";
 
 /// Answers messages from `input` on `output` until the client goes away.
 pub fn serve(store: &Store, input: impl BufRead, mut output: impl Write) -> io::Result<()> {
@@ -127,6 +130,27 @@ fn tools() -> Value {
             "annotations": { "destructiveHint": true },
         },
         {
+            "name": "workspace_status",
+            "title": "What is open",
+            "description": "Live state from the running Warren app: each project's status (Here, Running, Stopped, NeedsAttention) in words, and what Warren is busy with.",
+            "inputSchema": none,
+            "annotations": { "readOnlyHint": true },
+        },
+        {
+            "name": "switch_project",
+            "title": "Switch to a project",
+            "description": "Opens the project on its own desktop and moves the user there, leaving the current project as its settings say. Warren starts if it isn't running. Waits until it is done and returns the project's state. Do this only when the user asks to switch.",
+            "inputSchema": { "type": "object", "properties": { "id": id }, "required": ["id"] },
+            "annotations": { "destructiveHint": false, "openWorldHint": true },
+        },
+        {
+            "name": "stop_project",
+            "title": "Stop a project",
+            "description": "Closes and stops everything Warren opened for the project and removes its desktop. Unsaved work in its apps may be lost, so do this only when the user asks.",
+            "inputSchema": { "type": "object", "properties": { "id": id }, "required": ["id"] },
+            "annotations": { "destructiveHint": true },
+        },
+        {
             "name": "list_ssh_hosts",
             "title": "List SSH hosts",
             "description": "Host aliases from the user's ~/.ssh/config, for the `on` field of compose and command actions.",
@@ -155,6 +179,9 @@ fn call(store: &Store, params: &Value) -> Value {
         "save_project" => save_project(store, &args),
         "delete_project" => delete_project(store, &args),
         "list_ssh_hosts" => Ok(json!({ "hosts": ssh_hosts() })),
+        "workspace_status" => workspace_status(store),
+        "switch_project" => run_project(store, &args, false),
+        "stop_project" => run_project(store, &args, true),
         "list_burrow_tunnels" => Ok(burrow_tunnels()),
         _ => Err(format!("unknown tool `{name}`")),
     };
@@ -251,6 +278,30 @@ fn delete_project(store: &Store, args: &Value) -> Outcome {
         store.projects_dir.join("deleted").display()
     )))
 }
+
+#[cfg(windows)]
+fn workspace_status(store: &Store) -> Outcome {
+    Ok(live::status_json(store))
+}
+
+#[cfg(windows)]
+fn run_project(store: &Store, args: &Value, stop: bool) -> Outcome {
+    let id = project_id(args)?;
+    live::run(store, id.as_str(), stop)
+}
+
+#[cfg(not(windows))]
+fn workspace_status(_: &Store) -> Outcome {
+    Err(ONLY_WINDOWS.into())
+}
+
+#[cfg(not(windows))]
+fn run_project(_: &Store, _: &Value, _: bool) -> Outcome {
+    Err(ONLY_WINDOWS.into())
+}
+
+#[cfg(not(windows))]
+const ONLY_WINDOWS: &str = "switching projects works on Windows only";
 
 fn project_id(args: &Value) -> Result<ProjectId, String> {
     let id = args
