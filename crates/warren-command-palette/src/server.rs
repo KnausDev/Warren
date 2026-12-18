@@ -21,7 +21,7 @@ use crate::{
     provider::Provider,
 };
 
-/// Also in `package/AppxManifest.xml`.
+/// Also in `packaging/AppxManifest.xml`.
 const CLASS: GUID = GUID::from_u128(0x2bd53410_4766_4d77_a4ff_d5da7fcd902e);
 
 /// Returns when Command Palette no longer needs us.
