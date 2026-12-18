@@ -340,7 +340,7 @@ pub fn host_check_words(stdout: &str) -> Result<String, String> {
         return Err("it answered, but not as expected".to_owned());
     }
     match lines.find(|l| !l.is_empty()) {
-        Some("no-docker") | None => Ok("Connected · Docker is not running there".to_owned()),
+        Some("no-docker") | None => Ok("Connected · no Docker there".to_owned()),
         Some(version) => Ok(format!("Connected · Docker {version}")),
     }
 }
@@ -436,7 +436,7 @@ mod wm_tests {
         );
         assert_eq!(
             host_check_words("--warren-host--\nno-docker\n"),
-            Ok("Connected · Docker is not running there".into())
+            Ok("Connected · no Docker there".into())
         );
         assert!(host_check_words("hello").is_err());
         assert!(host_check_script().contains("{{.Server.Version}}"));
