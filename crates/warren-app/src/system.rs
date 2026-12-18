@@ -129,8 +129,47 @@ fn fit(start: i32, length: i32, low: i32, high: i32) -> i32 {
 const RUN_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 const RUN_VALUE: PCWSTR = w!("Warren Workspaces");
 
+/// Whether this copy runs from its MSIX package (the Microsoft Store).
+pub fn packaged() -> bool {
+    static PACKAGED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PACKAGED.get_or_init(|| windows::ApplicationModel::Package::Current().is_ok())
+}
+
+/// The command other programs (an AI assistant, the CLI) use to start
+/// Warren. A packaged program's own path can't be started from outside the
+/// package, so they get its execution alias instead.
+pub fn own_exe() -> Option<std::path::PathBuf> {
+    if packaged() {
+        let alias = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
+            .join("Microsoft")
+            .join("WindowsApps")
+            .join(EXECUTION_ALIAS);
+        return Some(alias);
+    }
+    std::env::current_exe().ok()
+}
+
+/// In the package manifest, too.
+const EXECUTION_ALIAS: &str = "warren-app.exe";
+
+/// The startup task in the package manifest. Packaged apps start with
+/// Windows through it, not through the Run key.
+const STARTUP_TASK: &str = "WarrenStartup";
+
+fn startup_task() -> windows::core::Result<windows::ApplicationModel::StartupTask> {
+    windows::ApplicationModel::StartupTask::GetAsync(&HSTRING::from(STARTUP_TASK))?.get()
+}
+
 /// Whether Windows starts Warren when the user signs in.
 pub fn starts_with_windows() -> bool {
+    if packaged() {
+        use windows::ApplicationModel::StartupTaskState;
+        return startup_task()
+            .and_then(|task| task.State())
+            .is_ok_and(|state| {
+                state == StartupTaskState::Enabled || state == StartupTaskState::EnabledByPolicy
+            });
+    }
     // SAFETY: only asks whether the value exists; no buffers.
     unsafe {
         RegGetValueW(
@@ -149,6 +188,9 @@ pub fn starts_with_windows() -> bool {
 /// Makes Windows start this Warren (hidden, in the tray) when the user
 /// signs in, or stops it.
 pub fn set_start_with_windows(on: bool) -> Result<(), String> {
+    if packaged() {
+        return set_startup_task(on);
+    }
     let result = if on {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let command = format!("\"{}\"", exe.display());
@@ -174,5 +216,28 @@ pub fn set_start_with_windows(on: bool) -> Result<(), String> {
         // Turning off what was not on.
         Err(_) if !on && !starts_with_windows() => Ok(()),
         Err(err) => Err(err.message()),
+    }
+}
+
+fn set_startup_task(on: bool) -> Result<(), String> {
+    use windows::ApplicationModel::StartupTaskState;
+    let task = startup_task().map_err(|e| e.message())?;
+    if !on {
+        return task.Disable().map_err(|e| e.message());
+    }
+    let state = task
+        .RequestEnableAsync()
+        .and_then(|request| request.get())
+        .map_err(|e| e.message())?;
+    match state {
+        StartupTaskState::Enabled | StartupTaskState::EnabledByPolicy => Ok(()),
+        StartupTaskState::DisabledByUser => Err(
+            "It was turned off in Task Manager or Settings > Apps > Startup. Turn it on there."
+                .to_owned(),
+        ),
+        StartupTaskState::DisabledByPolicy => {
+            Err("Your organization does not allow apps to start with Windows.".to_owned())
+        }
+        _ => Err("Windows did not turn it on.".to_owned()),
     }
 }

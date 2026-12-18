@@ -38,6 +38,8 @@ tray-icon = "0.28"
 window-vibrancy = "0.8"
 winvd = "0.0.49"
 windows = { version = "0.58", features = [
+    "ApplicationModel",
+    "Foundation",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",

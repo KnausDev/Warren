@@ -547,7 +547,7 @@ impl App {
                 None => None,
             },
             WindowPage::Ai(page) => {
-                let exe = std::env::current_exe().ok();
+                let exe = crate::system::own_exe();
                 let back = if self.main.ai_from_add {
                     WindowPage::Add
                 } else {
