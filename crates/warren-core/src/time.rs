@@ -40,7 +40,8 @@ pub struct Sample {
     pub now: u64,
     /// Seconds since the last key press or mouse move.
     pub idle: u64,
-    /// The project whose desktop is in front, if any.
+    /// The project whose desktop is in front, [`UNASSIGNED`] on a desktop
+    /// of no project, `None` when nothing should count.
     pub project: Option<String>,
     /// The app in focus. `None` on the lock screen or with nothing in focus.
     pub app: Option<String>,
@@ -49,8 +50,12 @@ pub struct Sample {
 }
 
 /// A segment is written down at least this often, so a crash or power cut
-/// loses little.
-const CHECKPOINT: u64 = 5 * 60;
+/// loses at most this much.
+const CHECKPOINT: u64 = 60;
+
+/// The project of time on a desktop that is no project's, so the total
+/// shows how much of the day went into projects.
+pub const UNASSIGNED: &str = "";
 
 /// A longer pause between samples means the computer slept.
 const ASLEEP: u64 = 60;
@@ -314,11 +319,23 @@ mod tests {
         out
     }
 
+    /// Project, app and seconds, with checkpoint pieces that follow on
+    /// from each other put back together.
     fn spans(segments: &[Segment]) -> Vec<(&str, &str, u64)> {
-        segments
-            .iter()
-            .map(|s| (s.project.as_str(), s.app.as_str(), s.seconds()))
-            .collect()
+        let mut out: Vec<(&str, &str, u64)> = Vec::new();
+        let mut last_end = None;
+        for s in segments {
+            match out.last_mut() {
+                Some((project, app, seconds))
+                    if *project == s.project && *app == s.app && last_end == Some(s.start) =>
+                {
+                    *seconds += s.seconds();
+                }
+                _ => out.push((s.project.as_str(), s.app.as_str(), s.seconds())),
+            }
+            last_end = Some(s.end);
+        }
+        out
     }
 
     #[test]

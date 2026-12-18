@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use eframe::egui::Color32;
-use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 use crate::app::{Request, Requests};
@@ -20,16 +20,19 @@ pub enum Light {
 
 pub struct Tray {
     icon: TrayIcon,
+    track: CheckMenuItem,
     shown: (Light, String),
 }
 
 impl Tray {
-    pub fn new(requests: &Requests) -> anyhow::Result<Self> {
+    pub fn new(requests: &Requests, tracking: bool) -> anyhow::Result<Self> {
         let open = MenuItem::new("Open Warren", true, None);
+        let track = CheckMenuItem::new("Track time", true, tracking, None);
         let quit = MenuItem::new("Quit Warren", true, None);
-        let menu = Menu::with_items(&[&open, &PredefinedMenuItem::separator(), &quit])?;
+        let menu = Menu::with_items(&[&open, &track, &PredefinedMenuItem::separator(), &quit])?;
         let commands = [
             (open.id().clone(), Request::OpenWindow),
+            (track.id().clone(), Request::ToggleTimeTracking),
             (quit.id().clone(), Request::Quit),
         ];
         let to_app = requests.clone();
@@ -58,7 +61,12 @@ impl Tray {
             .with_menu_on_left_click(false)
             .build()
             .context("can't add the tray icon")?;
-        Ok(Self { icon, shown })
+        Ok(Self { icon, track, shown })
+    }
+
+    /// Ticks "Track time" or not.
+    pub fn set_tracking(&self, on: bool) {
+        self.track.set_checked(on);
     }
 
     pub fn show(&mut self, light: Light, tooltip: String) {

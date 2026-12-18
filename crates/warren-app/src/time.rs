@@ -9,7 +9,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use warren_core::state::State;
-use warren_core::time::{Sample, Segment, Tracker};
+use warren_core::time::{Sample, Segment, Tracker, UNASSIGNED};
 use warren_platform_windows::WindowsPlatform;
 use warren_platform_windows::parse::{STORE_APP_PREFIX, file_name};
 use warren_store::{Settings, Store};
@@ -111,11 +111,25 @@ impl Watch {
             self.write(done.into_iter().collect());
             return;
         }
+        let app = self
+            .app()
+            .filter(|app| !Settings::lists(&self.settings.untracked_apps, app));
+        let mut idle = self.platform.idle_seconds();
+        // Watching, listening or in a call: no input, still working. The
+        // microphone and camera are only checked once the user is quiet.
+        if idle > 30
+            && (app
+                .as_deref()
+                .is_some_and(|app| Settings::lists(&self.settings.no_idle_apps, app))
+                || self.platform.microphone_or_camera_in_use())
+        {
+            idle = 0;
+        }
         let sample = Sample {
             now: unix_now(),
-            idle: self.platform.idle_seconds(),
+            idle,
             project: self.project(),
-            app: self.app(),
+            app,
             utc_offset_minutes: self.platform.utc_offset_minutes(),
         };
         let done = self.tracker.sample(&sample);
@@ -127,14 +141,16 @@ impl Watch {
         self.write(done.into_iter().collect());
     }
 
-    /// The project whose desktop the user is on.
+    /// The project whose desktop the user is on, or [`UNASSIGNED`].
     fn project(&self) -> Option<String> {
         let desktop = self.platform.current_desktop()?;
-        self.state
+        let project = self
+            .state
             .projects
             .iter()
             .find(|(_, record)| record.desktop.as_deref() == Some(desktop.as_str()))
-            .map(|(id, _)| id.as_str().to_owned())
+            .map_or(UNASSIGNED, |(id, _)| id.as_str());
+        Some(project.to_owned())
     }
 
     /// What people call the app in focus.

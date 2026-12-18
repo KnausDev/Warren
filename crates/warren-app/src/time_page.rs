@@ -5,7 +5,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{self, Align, Layout, Rect, RichText, ScrollArea, Sense, Ui, UiBuilder, Vec2};
 use warren_core::plan::Catalog;
-use warren_core::time::{ProjectTime, days_between, format_duration, local_day, summarize, week};
+use warren_core::time::{
+    ProjectTime, UNASSIGNED, days_between, format_duration, local_day, summarize, week,
+};
 use warren_platform_windows::WindowsPlatform;
 
 use crate::theme;
@@ -88,12 +90,22 @@ impl TimePage {
                 }
 
                 let total: u64 = shown.projects.iter().map(|p| p.seconds).sum();
+                let in_projects: u64 = shown
+                    .projects
+                    .iter()
+                    .filter(|p| p.project != UNASSIGNED)
+                    .map(|p| p.seconds)
+                    .sum();
                 ui.add_space(16.0);
                 days_row(ui, &shown.days, width);
                 ui.add_space(8.0);
                 ui.label(
-                    RichText::new(format!("Total {}", format_duration(total)))
-                        .font(theme::bold(15.0)),
+                    RichText::new(format!(
+                        "Total {}, in projects {}",
+                        format_duration(total),
+                        format_duration(in_projects)
+                    ))
+                    .font(theme::bold(15.0)),
                 );
                 if shown.projects.is_empty() {
                     ui.add_space(8.0);
@@ -101,11 +113,15 @@ impl TimePage {
                 }
                 let most = shown.projects.first().map_or(1, |p| p.seconds.max(1));
                 for project in &shown.projects {
-                    let (name, color) = catalog
+                    let (name, color) = if project.project == UNASSIGNED {
+                        ("No project", theme::GRAY)
+                    } else {
+                        catalog
                         .and_then(|c| c.values().find(|p| p.id.as_str() == project.project))
                         .map_or((project.project.as_str(), theme::GRAY), |p| {
                             (p.name.as_str(), theme::project_color(&p.color))
-                        });
+                        })
+                    };
                     ui.add_space(14.0);
                     line(ui, name, project.seconds, theme::bold(15.0));
                     bar(ui, project.seconds, most, color, 6.0);

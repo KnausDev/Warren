@@ -25,6 +25,13 @@ pub struct Settings {
     /// is taken back. Default [`DEFAULT_IDLE_MINUTES`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_minutes: Option<u64>,
+    /// Apps whose time counts without a key press or mouse move, by name,
+    /// e.g. a video player.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub no_idle_apps: Vec<String>,
+    /// Apps never tracked, by name: their time counts nowhere.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub untracked_apps: Vec<String>,
 }
 
 impl Settings {
@@ -55,6 +62,11 @@ impl Settings {
         self.idle_minutes.unwrap_or(DEFAULT_IDLE_MINUTES).max(1) * 60
     }
 
+    /// Whether an app is in `list`, by name, ignoring case.
+    pub fn lists(list: &[String], app: &str) -> bool {
+        list.iter().any(|a| a.trim().eq_ignore_ascii_case(app))
+    }
+
     /// The hotkey as written, or the default.
     pub fn hotkey_text(&self) -> String {
         self.hotkey
@@ -83,6 +95,8 @@ mod tests {
             hotkey: Some("Win+Shift+Space".to_owned()),
             time_tracking: Some(false),
             idle_minutes: Some(10),
+            no_idle_apps: vec!["VLC media player".to_owned()],
+            untracked_apps: vec!["Signal".to_owned()],
         };
         assert!(settings.save(&path).is_ok());
         assert_eq!(Settings::load(&path), settings);

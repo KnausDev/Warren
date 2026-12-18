@@ -69,6 +69,12 @@ impl WindowsPlatform {
         win32::utc_offset_minutes()
     }
 
+    /// Whether a meeting or call seems to be on: some app uses the
+    /// microphone or the camera.
+    pub fn microphone_or_camera_in_use(&self) -> bool {
+        win32::microphone_or_camera_in_use()
+    }
+
     /// Seconds since the last key press or mouse move.
     pub fn idle_seconds(&self) -> u64 {
         win32::idle_seconds()

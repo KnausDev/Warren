@@ -53,6 +53,8 @@ struct SettingsForm {
     hotkey: String,
     time_tracking: bool,
     idle_minutes: String,
+    no_idle_apps: String,
+    untracked_apps: String,
     starts_with_windows: bool,
     favorites: Favorites,
     burrow: Burrow,
@@ -116,6 +118,7 @@ enum WindowAction {
     SaveHotkey,
     TimeTracking(bool),
     SaveIdle,
+    SaveTimeApps,
     StartWithWindows(bool),
     RemoveFavorite(String),
     OpenFolder,
@@ -253,15 +256,35 @@ impl App {
             WindowAction::Dismiss => self.job = None,
             WindowAction::SaveHotkey => self.save_hotkey(),
             WindowAction::TimeTracking(on) => {
+                let note = match self.set_time_tracking(on) {
+                    Ok(()) if on => ("Warren keeps track of time.".to_owned(), false),
+                    Ok(()) => ("Time tracking is paused.".to_owned(), false),
+                    Err(err) => (format!("Could not save the settings: {err}"), true),
+                };
+                let on = Settings::load(&self.store.settings_file()).time_tracking();
+                if let Some(form) = &mut self.main.settings {
+                    form.time_tracking = on;
+                    form.note = Some(note);
+                }
+            }
+            WindowAction::SaveTimeApps => {
+                let split = |text: &str| -> Vec<String> {
+                    text.split(',')
+                        .map(str::trim)
+                        .filter(|a| !a.is_empty())
+                        .map(str::to_owned)
+                        .collect()
+                };
+                let Some(form) = &self.main.settings else {
+                    return;
+                };
+                let (no_idle, untracked) = (split(&form.no_idle_apps), split(&form.untracked_apps));
                 self.change_settings(
-                    |s| s.time_tracking = Some(on),
-                    || {
-                        if on {
-                            "Warren keeps track of time.".to_owned()
-                        } else {
-                            "Time tracking is off.".to_owned()
-                        }
+                    |s| {
+                        s.no_idle_apps = no_idle;
+                        s.untracked_apps = untracked;
                     },
+                    || "Saved.".to_owned(),
                 );
             }
             WindowAction::SaveIdle => {
@@ -327,6 +350,8 @@ impl App {
             hotkey: settings.hotkey_text(),
             time_tracking: settings.time_tracking(),
             idle_minutes: (settings.idle_seconds() / 60).to_string(),
+            no_idle_apps: settings.no_idle_apps.join(", "),
+            untracked_apps: settings.untracked_apps.join(", "),
             starts_with_windows: system::starts_with_windows(),
             favorites: Favorites::load(&self.store.favorites_file()),
             burrow: Burrow::look(),
@@ -424,6 +449,8 @@ impl App {
         if let Some(form) = &mut self.main.settings {
             form.time_tracking = settings.time_tracking();
             form.idle_minutes = (settings.idle_seconds() / 60).to_string();
+            form.no_idle_apps = settings.no_idle_apps.join(", ");
+            form.untracked_apps = settings.untracked_apps.join(", ");
             form.note = Some(note);
         }
     }
@@ -792,7 +819,7 @@ impl App {
                 section(ui, "Time tracking");
                 let mut tracking = form.time_tracking;
                 if ui
-                    .checkbox(&mut tracking, "Keep track of time per project and app")
+                    .checkbox(&mut tracking, "Keep track of time per project and app (also in the tray menu)")
                     .changed()
                 {
                     action = Some(WindowAction::TimeTracking(tracking));
@@ -812,7 +839,35 @@ impl App {
                         action = Some(WindowAction::SaveIdle);
                     }
                 });
-                quiet(ui, "After this long without a key press or mouse move, the idle time is taken back.");
+                quiet(ui, "After this long without a key press or mouse move, the idle time is taken back. Not while an app uses the microphone or camera: a call or meeting counts.");
+                ui.add_space(8.0);
+                ui.label(RichText::new("Apps that count without input").font(theme::regular(14.0)));
+                theme::field_frame().show(ui, |ui| {
+                    ui.add(
+                        TextEdit::singleline(&mut form.no_idle_apps)
+                            .hint_text("e.g. VLC media player")
+                            .frame(Frame::NONE)
+                            .desired_width(f32::INFINITY),
+                    );
+                });
+                ui.add_space(6.0);
+                ui.label(RichText::new("Apps never tracked").font(theme::regular(14.0)));
+                theme::field_frame().show(ui, |ui| {
+                    ui.add(
+                        TextEdit::singleline(&mut form.untracked_apps)
+                            .hint_text("e.g. Signal")
+                            .frame(Frame::NONE)
+                            .desired_width(f32::INFINITY),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    quiet(ui, "App names as the Time page shows them, separated by commas.");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.add(tall("Save")).clicked() {
+                            action = Some(WindowAction::SaveTimeApps);
+                        }
+                    });
+                });
 
                 section(ui, "Favorite programs");
                 if form.favorites.apps.is_empty() {
