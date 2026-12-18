@@ -358,14 +358,14 @@ fn open_app(
             window: window.handle,
             adopted: false,
         });
-    } else if let Some(window) = win32::app_windows().into_iter().find(|w| w.exe == exe) {
-        move_to(&window, target);
-        win32::activate(window.handle);
-        resources.push(Resource::Window {
-            process: window.process,
-            window: window.handle,
-            adopted: true,
-        });
+    } else if !child_process.as_ref().is_some_and(win32::process_alive)
+        && win32::app_windows().iter().any(|w| w.exe == exe)
+    {
+        // A single-window app handed the request to its open window, which
+        // stays on the desktop the user left it on.
+        return Err(PlatformError::SingleWindow(
+            parse::file_name(program).to_owned(),
+        ));
     }
     // The process Warren started, if it is still running (a launcher that
     // handed off to another process has already exited).
@@ -410,21 +410,27 @@ fn open_store_app(
         program: program.to_owned(),
         source: std::io::Error::other(e.message()),
     })?;
-    let window = wait_for_window(&before, Some(pid), None, false)
-        .or_else(|| {
-            win32::app_windows()
-                .into_iter()
-                .find(|w| !before.contains(&w.handle) && ours(w))
-        })
-        .or_else(|| win32::app_windows().into_iter().find(ours))
-        .ok_or_else(|| PlatformError::NoWindow(parse::store_app_name(app_id)))?;
-    let adopted = before.contains(&window.handle);
+    let window = wait_for_window(&before, Some(pid), None, false).or_else(|| {
+        win32::app_windows()
+            .into_iter()
+            .find(|w| !before.contains(&w.handle) && ours(w))
+    });
+    let Some(window) = window else {
+        // A single-window app (Claude, say) only brings its open window to
+        // the front. That window belongs where the user left it.
+        let name = parse::store_app_name(app_id);
+        return Err(if win32::app_windows().iter().any(ours) {
+            PlatformError::SingleWindow(name)
+        } else {
+            PlatformError::NoWindow(name)
+        });
+    };
     move_to(&window, target);
     win32::activate(window.handle);
     Ok(vec![Resource::Window {
         process: window.process,
         window: window.handle,
-        adopted,
+        adopted: false,
     }])
 }
 
